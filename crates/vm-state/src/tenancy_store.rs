@@ -660,12 +660,17 @@ impl TenancyStore {
         workload.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction()?;
-        let tenant_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tenants WHERE id = ?1 AND application_id = ?2)",
-            params![workload.tenant_id.to_string(), workload.application_id.to_string()],
-            |row| row.get(0),
-        )?;
-        if !tenant_exists { return Err(TenancyStoreError::TenantScopeMismatch); }
+        let tenant_row: Option<(i64, String)> = tx.query_row(
+            "SELECT a.enabled, t.document FROM applications a
+             INNER JOIN tenants t ON t.application_id = a.id
+             WHERE a.id = ?1 AND t.id = ?2",
+            params![workload.application_id.to_string(), workload.tenant_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let (application_enabled, tenant_document) = tenant_row.ok_or(TenancyStoreError::TenantScopeMismatch)?;
+        let tenant: Tenant = serde_json::from_str(&tenant_document)?;
+        if application_enabled == 0 { return Err(TenancyStoreError::ApplicationDisabled); }
+        if !tenant.enabled { return Err(TenancyStoreError::Disabled); }
         tx.execute(
             "INSERT INTO workloads (id, application_id, tenant_id, document)
              VALUES (?1, ?2, ?3, ?4)",
@@ -1267,6 +1272,18 @@ impl TenancyStore {
         workload_id: WorkloadId,
     ) -> Result<WorkloadIdentity, TenancyStoreError> {
         let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tenant_enabled = conn.query_row(
+            "SELECT a.enabled, t.document FROM applications a
+             INNER JOIN tenants t ON t.application_id = a.id
+             WHERE a.id = ?1 AND t.id = ?2",
+            params![application_id.to_string(), tenant_id.to_string()],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?;
+        let (application_enabled, tenant_document) = tenant_enabled
+            .ok_or(TenancyStoreError::TenantScopeMismatch)?;
+        let tenant: Tenant = serde_json::from_str(&tenant_document)?;
+        if application_enabled == 0 { return Err(TenancyStoreError::ApplicationDisabled); }
+        if !tenant.enabled { return Err(TenancyStoreError::Disabled); }
         let document: Option<String> = conn.query_row(
             "SELECT document FROM workloads
              WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
