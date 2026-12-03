@@ -1,3 +1,5 @@
+pub mod qmp_inventory;
+
 use anyhow::{bail, Context, Result};
 use std::{
     fs,
