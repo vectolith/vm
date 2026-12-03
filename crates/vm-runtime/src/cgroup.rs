@@ -177,6 +177,27 @@ mod tests {
     }
 
     #[test]
+    fn opens_only_existing_real_instance_cgroup_directories() {
+        let root = std::env::temp_dir().join(format!("vct-cgroup-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let instance_path = root.join(&id);
+        fs::create_dir(&instance_path).unwrap();
+
+        let opened = InstanceCgroup::open_existing(&root, &id).unwrap();
+        assert_eq!(opened.path(), instance_path.as_path());
+
+        let link_id = uuid::Uuid::new_v4().to_string();
+        std::os::unix::fs::symlink(&instance_path, root.join(&link_id)).unwrap();
+        assert!(InstanceCgroup::open_existing(&root, &link_id).is_err());
+        assert!(InstanceCgroup::open_existing(&root, &uuid::Uuid::new_v4().to_string()).is_err());
+
+        fs::remove_file(root.join(link_id)).unwrap();
+        fs::remove_dir(instance_path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn rejects_non_uuid_instance_paths_before_touching_filesystem() {
         let result = InstanceCgroup::create(
             Path::new("/nonexistent"),
