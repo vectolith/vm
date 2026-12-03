@@ -1,4 +1,7 @@
-use std::{fs::File, os::unix::fs::FileTypeExt, path::PathBuf, process::Command, sync::Arc, time::Duration};
+use std::{
+    ffi::CString, fs::File, os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    path::PathBuf, process::Command, sync::Arc, time::Duration,
+};
 use tokio::time::sleep;
 use vm_core::{
     FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, InstanceState,
@@ -6,7 +9,8 @@ use vm_core::{
 };
 use vm_runtime::Runtime;
 use vm_state::{
-    DiskAllocation, DiskAllocationStatus, Registry, TenancyStore, TenancyStoreError, VmStatus,
+    DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
+    TenancyStoreError, VmStatus,
 };
 use vm_storage::{create_qcow2_overlay_with_capacity, verify_qcow2_overlay, ManagedDiskRoot};
 
@@ -15,7 +19,7 @@ const WORKER_POLL: Duration = Duration::from_secs(2);
 
 /// Verify host prerequisites and create private service directories before
 /// the daemon advertises provisioning readiness.
-pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<()> {
+pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimits> {
     let kvm_metadata = std::fs::metadata("/dev/kvm")
         .map_err(|error| anyhow::anyhow!("KVM device is unavailable: {error}"))?;
     if !kvm_metadata.file_type().is_char_device() {
@@ -33,13 +37,33 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<()> {
     }
     ManagedDiskRoot::open(data_dir.join("disks"))?;
     ManagedDiskRoot::open(data_dir.join("runtime"))?;
-    Ok(())
+
+    let vcpus = u32::try_from(std::thread::available_parallelism()?.get())
+        .map_err(|_| anyhow::anyhow!("host CPU count exceeds supported range"))?;
+    let memory_line = std::fs::read_to_string("/proc/meminfo")?
+        .lines().find(|line| line.starts_with("MemAvailable:"))
+        .ok_or_else(|| anyhow::anyhow!("MemAvailable is missing from /proc/meminfo"))?
+        .to_owned();
+    let memory_kib: u64 = memory_line.split_whitespace().nth(1)
+        .ok_or_else(|| anyhow::anyhow!("MemAvailable value is malformed"))?.parse()?;
+    let memory_mib = memory_kib / 1024;
+    let c_path = CString::new(data_dir.as_os_str().as_bytes())?;
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let disk_bytes = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64);
+    if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
+        anyhow::bail!("host reports no allocatable CPU, memory, or disk capacity");
+    }
+    Ok(HostCapacityLimits { vcpus, memory_mib, disk_bytes })
 }
 
 pub async fn run(
     tenancy: Arc<TenancyStore>,
     registry: Arc<Registry>,
     data_dir: PathBuf,
+    capacity: HostCapacityLimits,
 ) {
     let worker_id = format!("vmd-{}", std::process::id());
     let disk_root_path = data_dir.join("disks");
@@ -66,7 +90,7 @@ pub async fn run(
                 if let Err(error) = provision_with_heartbeat(
                     &tenancy, &registry, &disk_root, &runtime_root,
                     &worker_id, claim.operation.id, claim.operation.application_id,
-                    claim.operation.tenant_id, claim.operation.instance_id,
+                    claim.operation.tenant_id, claim.operation.instance_id, capacity,
                 ).await {
                     eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
                     let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
@@ -114,10 +138,11 @@ async fn provision_with_heartbeat(
     application_id: vm_core::ApplicationId,
     tenant_id: vm_core::TenantId,
     instance_id: vm_core::InstanceId,
+    capacity: HostCapacityLimits,
 ) -> anyhow::Result<()> {
     let work = provision_one(
         tenancy, registry, disk_root, runtime_root, worker_id,
-        operation_id, application_id, tenant_id, instance_id,
+        operation_id, application_id, tenant_id, instance_id, capacity,
     );
     tokio::pin!(work);
     loop {
@@ -217,10 +242,15 @@ async fn provision_one(
     application_id: vm_core::ApplicationId,
     tenant_id: vm_core::TenantId,
     instance_id: vm_core::InstanceId,
+    capacity: HostCapacityLimits,
 ) -> anyhow::Result<()> {
     tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
+    tenancy.reserve_instance_capacity(
+        instance_id, instance.spec.resources.vcpus, instance.spec.resources.memory_mib,
+        instance.spec.resources.disk_capacity_bytes, capacity,
+    )?;
     let allocation = ensure_disk_allocation(
         tenancy, disk_root, operation_id, worker_id, instance_id,
         &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
