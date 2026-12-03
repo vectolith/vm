@@ -385,6 +385,15 @@ async fn provision_one(
         )
     }).await??;
     Runtime::wait_for_socket(&qmp_socket, 100).await?;
+    if !Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("QEMU process identity could not be verified after startup");
+    }
+    let qemu_pid: u32 = std::fs::read_to_string(&pidfile)?
+        .trim().parse()
+        .map_err(|_| anyhow::anyhow!("QEMU pidfile contains an invalid process ID"))?;
+    if !instance_cgroup.contains_pid(qemu_pid)? {
+        anyhow::bail!("QEMU process is not attached to its instance cgroup");
+    }
     let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
     let guest_status = status.pointer("/return/status").and_then(serde_json::Value::as_str);
     if !matches!(guest_status, Some("running" | "paused")) {
