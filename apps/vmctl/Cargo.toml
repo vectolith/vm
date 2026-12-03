@@ -1,0 +1,17 @@
+[package]
+name = "vmctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vectolith-vm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+toml.workspace = true
+vm-core = { path = "../../crates/vm-core" }
+vm-runtime = { path = "../../crates/vm-runtime" }
