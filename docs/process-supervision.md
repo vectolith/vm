@@ -117,7 +117,10 @@ An existing instance cgroup is reused only when it is a real directory and
 contains no processes; a populated cgroup is never reconfigured. This is a
 fail-closed recovery guard, not complete cgroup reconciliation: persisted
 cgroup identity, automatic safe cleanup on deletion, I/O throttling, memory
-event policy, and resource telemetry remain outstanding. The runtime process
+event policy, and resource telemetry remain outstanding. When provisioning fails
+after the runtime is verified stopped, the worker attempts to remove the
+instance cgroup only if it is empty. Populated or otherwise ambiguous cgroups
+are retained for operator/recovery handling rather than recursively deleted. The runtime process
 identity still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket
 matching. Guest-agent readiness and crash testing on a real KVM host remain
 required before production acceptance.
