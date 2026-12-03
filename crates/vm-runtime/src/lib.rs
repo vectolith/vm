@@ -224,38 +224,52 @@ impl Runtime {
     /// Detach a VirtIO disk and wait until QEMU confirms device removal.
     pub async fn detach_disk(socket: &Path, device_id: &str, timeout: Duration) -> Result<()> {
         Self::validate_device_id(device_id)?;
-        Self::qmp_request(socket, serde_json::json!({
-            "execute": "device_del",
-            "arguments": {"id": device_id}
-        })).await.context("requesting VirtIO device removal")?;
+        let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.context("reading QMP greeting")?;
+        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during capability negotiation"); }
+            let value: serde_json::Value = serde_json::from_str(&line)?;
+            if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") { break; }
+        }
+
+        reader.get_mut().write_all(
+            serde_json::to_string(&serde_json::json!({
+                "execute": "device_del",
+                "arguments": {"id": device_id},
+                "id": "vectolith-device-del"
+            }))?.as_bytes()
+        ).await?;
+        reader.get_mut().write_all(b"\n").await?;
 
         let deadline = Instant::now() + timeout;
-        let mut confirmed = false;
-        while Instant::now() < deadline {
-            let stream = UnixStream::connect(socket).await.context("connecting to QMP while awaiting device removal")?;
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).await?;
-            reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during detach confirmation"); }
-                let value: serde_json::Value = serde_json::from_str(&line)?;
-                if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") { break; }
-            }
+        let mut command_accepted = false;
+        let mut device_removed = false;
+        while Instant::now() < deadline && !device_removed {
             line.clear();
-            if tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await.is_ok() {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if value.get("event").and_then(|v| v.as_str()) == Some("DEVICE_DELETED")
-                        && value.pointer("/data/device").and_then(|v| v.as_str()) == Some(device_id) {
-                        confirmed = true;
-                        break;
-                    }
-                }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let read = tokio::time::timeout(remaining, reader.read_line(&mut line)).await;
+            let count = match read {
+                Ok(Ok(count)) => count,
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => break,
+            };
+            if count == 0 { bail!("QMP closed while waiting for device removal"); }
+            let value: serde_json::Value = serde_json::from_str(&line)?;
+            if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-device-del") {
+                if value.get("error").is_some() { bail!("QMP rejected device removal: {value}"); }
+                command_accepted = true;
             }
-            sleep(Duration::from_millis(100)).await;
+            if value.get("event").and_then(|v| v.as_str()) == Some("DEVICE_DELETED")
+                && value.pointer("/data/device").and_then(|v| v.as_str()) == Some(device_id) {
+                device_removed = true;
+            }
         }
-        if !confirmed { bail!("timed out waiting for QEMU DEVICE_DELETED event for {device_id}"); }
+        if !command_accepted { bail!("QMP did not acknowledge device removal for {device_id}"); }
+        if !device_removed { bail!("timed out waiting for QEMU DEVICE_DELETED event for {device_id}"); }
 
         let node_name = format!("vectolith_{device_id}");
         Self::qmp_request(socket, serde_json::json!({
