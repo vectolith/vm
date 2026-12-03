@@ -134,3 +134,5 @@ Failed-provisioning cleanup clears the durable cgroup binding only after the run
 ### QEMU host-memory overhead
 
 The daemon reserves and applies an additional 256 MiB per instance above guest RAM for QEMU process overhead. This amount is included in host capacity admission and the cgroup `memory.max` ceiling; guest-visible RAM remains unchanged. Tenancy schema v11 adds the same overhead to active legacy compute reservations during migration so existing reservations remain consistent with the new admission calculation. The fixed allowance is a conservative initial policy, not a universal upper bound for every device model or workload; host validation must measure actual QEMU resident memory under representative workloads before production capacity is finalized.
+
+The cgroup runtime also exposes per-instance `memory.events` counters (including OOM and OOM-kill events) and `cpu.stat` usage/throttling counters. These are low-level cumulative kernel counters; the service must sample and persist deltas before presenting rates or alert thresholds. No metrics endpoint or telemetry exporter is claimed by this change.
