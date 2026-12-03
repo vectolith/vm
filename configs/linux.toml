@@ -1,0 +1,19 @@
+[vm]
+name = "vectolith-linux"
+uuid = "00000000-0000-4000-8000-000000000001"
+architecture = "x86_64"
+guest_os = "linux"
+
+[hardware]
+cpus = 2
+memory_mb = 4096
+machine = "q35"
+acceleration = "kvm"
+
+[storage]
+disk = "/var/lib/vectolith/vms/linux.qcow2"
+format = "qcow2"
+
+[firmware]
+kind = "bios"
+secure_boot = false
