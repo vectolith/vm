@@ -47,6 +47,20 @@ processes. Production deployment requires a supervised daemon, exclusive VM
 ownership/locking, durable operation journals, and runtime reconciliation
 between QMP inventory and the registry.
 
+## Private managed disk namespace
+
+`vm-storage::ManagedDiskRoot` establishes a service-owned disk directory.
+The configured path must be absolute; a missing final directory is created
+with mode `0700`. Existing roots are rejected if they are symlinks, are not
+directories, or grant any group/other permissions. The path is canonicalized,
+and instance overlay names are derived solely from the logical instance UUID;
+the API does not accept a caller-selected filename. The daemon must run under
+the account that owns this directory and must keep all untrusted workloads
+outside that account and directory. The root helper currently validates mode
+and path identity; it does not yet provide an open-directory file-descriptor
+API or eliminate all same-UID filesystem races. It must therefore be treated
+as a path-policy primitive, not as a complete hostile-local-user boundary.
+
 ## Backed instance overlays
 
 The storage crate exposes `create_qcow2_overlay(backing_image, target)` for
