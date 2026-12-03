@@ -1,5 +1,6 @@
 pub mod qmp_inventory;
 pub mod recovery;
+pub mod startup;
 
 use anyhow::{bail, Context, Result};
 use std::{
