@@ -11,7 +11,8 @@ The daemon performs these steps in order:
 2. Open the legacy runtime registry and SQLite tenancy store.
 3. Run `vm_runtime::startup::reconcile_before_ready`.
 4. Bind the HTTP listener only after reconciliation has completed.
-5. Serve liveness and readiness endpoints.
+5. Construct the authenticated tenant API.
+6. Serve liveness, readiness, and tenant-scoped API endpoints.
 
 A reconciliation error aborts startup. An ambiguous recovery result does not
 abort the process, but readiness remains blocked and the readiness endpoint
@@ -31,10 +32,9 @@ The process needs write access to the data directory and access to the QEMU
 processes and QMP sockets represented in its registry. Use a dedicated service
 account and protect the state directory from other local users.
 
-The default listener is loopback-only. Binding to a non-loopback interface
-must wait until authenticated API middleware, TLS termination policy, request
-limits, and operational access controls are deployed. Do not expose this
-initial health-only daemon directly to an untrusted network.
+The default listener is loopback-only. Binding to a non-loopback interface must wait until TLS termination, network
+policy, rate limiting, credential bootstrap, and operational access controls
+are deployed. Do not expose the daemon directly to an untrusted network.
 
 ## Health endpoints
 
@@ -50,10 +50,11 @@ controller.
 
 ## Current boundary
 
-The daemon does not yet implement application authentication, tenant API
-routes, instance provisioning, workload execution, event delivery, or dynamic
-readiness transitions. Those capabilities must be added before the service is
-used as a remotely accessible virtualization control plane.
+The daemon implements application API-key authentication, tenant-scoped
+logical instance creation, and tenant-scoped instance/operation reads. It does
+not yet execute provisioning operations, expose workload execution, deliver
+events, issue credentials over HTTP, or provide dynamic readiness transitions.
+It is not yet a remotely deployable virtualization control plane.
 
 
 ## Authenticated tenant provisioning
@@ -61,3 +62,11 @@ used as a remotely accessible virtualization control plane.
 POST /v1/instances provisions a logical instance for an external account belonging to the application identified by the supplied API key. Requests use the x-api-key header and a JSON body containing external_subject, idempotency_key, and spec (an InstanceSpec). The daemon resolves the external subject only within the authenticated application, validates the instance specification through the tenancy store, and returns HTTP 202 with the instance and durable provisioning operation.
 
 The endpoint rejects missing or invalid credentials, empty subject/idempotency values, cross-application tenant lookups, and idempotency-key reuse with a different specification. Request bodies are limited to 64 KiB. API keys must be sent over TLS; the daemon still defaults to loopback and does not itself terminate TLS. Do not expose the listener publicly until TLS termination, network policy, rate limiting, credential bootstrap, and operational controls are deployed.
+
+
+## Tenant-scoped read endpoints
+
+- `GET /v1/tenants/{external_subject}/instances/{instance_id}` returns an instance only when the API key's application owns the external subject and the instance belongs to that tenant.
+- `GET /v1/tenants/{external_subject}/operations/{operation_id}` applies the same application and tenant scope before returning the durable operation.
+
+Both endpoints require `x-api-key`. Unknown identifiers and cross-tenant access are reported as not found, avoiding disclosure of records outside the authenticated application. UUIDs are required for instance and operation identifiers.
