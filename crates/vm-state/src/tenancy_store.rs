@@ -1682,6 +1682,9 @@ mod tests {
         let op = store.get_operation(app.id, tenant.id, op_id).unwrap();
         assert_eq!(op.status, OperationStatus::Accepted);
         store.transition_instance(app.id, tenant.id, instance.id, InstanceState::Starting, None).unwrap();
+        store.reserve_instance_capacity(instance.id, 2, 2048, 10_000,
+            HostCapacityLimits { vcpus: 4, memory_mib: 4096, disk_bytes: 20_000 }).unwrap();
+        store.bind_runtime(app.id, tenant.id, instance.id, &instance.id.to_string()).unwrap();
         let running = store.transition_instance(app.id, tenant.id, instance.id, InstanceState::Ready, None).unwrap();
         assert_eq!(running.state, InstanceState::Ready);
         assert_eq!(store.get_operation(app.id, tenant.id, op_id).unwrap().status, OperationStatus::Succeeded);
