@@ -23,6 +23,7 @@ hardware and applicable Apple licensing terms.
 - Linux x86_64
 - Rust stable toolchain
 - `qemu-system-x86_64`
+- `qemu-img`
 - KVM enabled and accessible to the invoking user
 - An existing QCOW2 disk image
 
@@ -46,8 +47,21 @@ vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
 
 Disk creation refuses to overwrite an existing path. The storage crate invokes
 `qemu-img` directly and exposes backend-independent disk metadata to the rest
-of the workspace. Disk attachment, snapshots, and integrity workflows are not
-yet implemented.
+of the workspace. It also supports read-only consistency checks and internal
+QCOW2 snapshot operations:
+
+```sh
+vectolith-vm check-disk /var/lib/vectolith-vm/disks/linux.qcow2
+vectolith-vm snapshot-create /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
+vectolith-vm snapshot-list /var/lib/vectolith-vm/disks/linux.qcow2
+vectolith-vm snapshot-restore /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
+vectolith-vm snapshot-delete /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
+```
+
+Snapshot creation, restoration, and deletion must only be performed while the
+guest is fully stopped. Restoring a snapshot rewinds the virtual disk contents.
+The current consistency check reports errors; it does not attempt repair.
+Disk hot-attach/detach and external snapshot chains remain future work.
 
 ## Validate and run
 
@@ -65,9 +79,6 @@ vectolith-vm reconcile
 # Explicit forced power-off (not a guest OS shutdown):
 vectolith-vm force-stop /run/user/1000/vectolith/example.sock --timeout-secs 15
 ```
-
-The disk must already exist. Create one with QEMU's disk utility, for example:
-`qemu-img create -f qcow2 /path/to/guest.qcow2 40G`.
 
 ## VM registry
 
