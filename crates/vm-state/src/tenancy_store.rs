@@ -1524,6 +1524,34 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_host_capacity_reservations_are_atomic_and_idempotent() {
+        let (store, app, tenant) = setup();
+        let first = store.create_instance(app.id, tenant.id, "capacity-a", spec()).unwrap();
+        let second = store.create_instance(app.id, tenant.id, "capacity-b", spec()).unwrap();
+        let limits = HostCapacityLimits { vcpus: 2, memory_mib: 2048, disk_bytes: 20_000 };
+        let reservation = store.reserve_instance_capacity(
+            first.id, 2, 2048, 10_000, limits,
+        ).unwrap();
+        assert!(reservation.compute_active && reservation.disk_active);
+        assert_eq!(store.reserve_instance_capacity(first.id, 2, 2048, 10_000, limits).unwrap(), reservation);
+        assert!(matches!(
+            store.reserve_instance_capacity(second.id, 1, 1024, 10_000, limits),
+            Err(TenancyStoreError::CapacityExceeded)
+        ));
+        assert!(matches!(
+            store.reserve_instance_capacity(first.id, 1, 1024, 10_000, limits),
+            Err(TenancyStoreError::CapacityReservationConflict)
+        ));
+        assert!(store.release_compute_capacity(first.id).unwrap());
+        let second_reservation = store.reserve_instance_capacity(
+            second.id, 2, 2048, 10_000, limits,
+        ).unwrap();
+        assert!(second_reservation.compute_active);
+        assert!(store.release_disk_capacity(first.id).unwrap());
+        assert!(!store.release_disk_capacity(first.id).unwrap());
+    }
+
+    #[test]
     fn persists_tenant_scoped_instances_and_idempotency() {
         let (store, app, tenant) = setup();
         let first = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
