@@ -130,7 +130,9 @@ provisioning is enabled.
 ## Aggregate host capacity reservations
 
 Tenancy schema version 9 adds one durable capacity reservation per logical
-instance. Admission is serialized with an SQLite immediate transaction and
+instance and backfills existing instance resource profiles during migration.
+Previously allocated disk records retain disk reservations; active lifecycle
+states retain compute reservations. Admission is serialized with an SQLite immediate transaction and
 sums active CPU, memory, and virtual-disk reservations across all daemon
 processes sharing the database. An identical retry is idempotent; a different
 resource request for the same instance is rejected. A request exceeding any
