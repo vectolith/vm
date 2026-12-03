@@ -138,15 +138,28 @@ pub async fn run(
                         if let Some(root) = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT").map(PathBuf::from) {
                             match InstanceCgroup::open_existing(&root, &claim.operation.instance_id.to_string()) {
                                 Ok(cgroup) => {
-                                    if let Err(cleanup_error) = cgroup.remove() {
-                                        eprintln!(
+                                    match cgroup.remove() {
+                                        Ok(()) => {
+                                            if let Err(error) = tenancy.remove_instance_cgroup_binding(
+                                                claim.operation.id, &worker_id, claim.operation.instance_id,
+                                            ) {
+                                                eprintln!("VECTOLITH VM could not clear cgroup binding {}: {error}", claim.operation.instance_id);
+                                            }
+                                        }
+                                        Err(cleanup_error) => eprintln!(
                                             "VECTOLITH VM could not remove empty instance cgroup {}: {cleanup_error:#}",
                                             claim.operation.instance_id
-                                        );
+                                        ),
                                     }
                                 }
                                 Err(error) if error.downcast_ref::<std::io::Error>()
-                                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
+                                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {
+                                    if let Err(binding_error) = tenancy.remove_instance_cgroup_binding(
+                                        claim.operation.id, &worker_id, claim.operation.instance_id,
+                                    ) {
+                                        eprintln!("VECTOLITH VM could not clear absent cgroup binding {}: {binding_error}", claim.operation.instance_id);
+                                    }
+                                }
                                 Err(error) => eprintln!(
                                     "VECTOLITH VM could not safely inspect instance cgroup {}: {error:#}",
                                     claim.operation.instance_id
