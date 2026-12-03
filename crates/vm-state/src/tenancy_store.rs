@@ -1,13 +1,13 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
-use std::{path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs::File, io::Read, path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 use thiserror::Error;
 use vm_core::{
     Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec,
-    InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
+    InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -43,6 +43,10 @@ pub enum TenancyStoreError {
     InvalidOperationLease,
     #[error("operation claim is no longer owned by this worker")]
     OperationClaimLost,
+    #[error("managed image reference is not available")]
+    ImageNotFound,
+    #[error("managed image backing file failed digest verification")]
+    ImageDigestMismatch,
 }
 
 
@@ -308,6 +312,43 @@ impl TenancyStore {
         )?;
         tx.commit()?;
         Ok(instance)
+    }
+
+    /// Register an immutable service-managed image. The reference is unique and
+    /// cannot be overwritten; the backing file is canonicalized and SHA-256
+    /// verified before its metadata is committed.
+    pub fn register_managed_image(&self, mut image: ManagedImage) -> Result<ManagedImage, TenancyStoreError> {
+        image.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        if !image.backing_path.is_file() { return Err(TenancyStoreError::Validation("managed image backing path must be an existing regular file".into())); }
+        image.backing_path = image.backing_path.canonicalize().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        let actual = sha256_file(&image.backing_path)?;
+        if !actual.eq_ignore_ascii_case(&image.sha256) { return Err(TenancyStoreError::ImageDigestMismatch); }
+        image.sha256 = actual;
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        conn.execute("INSERT INTO image_catalog (reference, enabled, document) VALUES (?1, ?2, ?3)",
+            params![image.reference, image.enabled, serde_json::to_string(&image)?])?;
+        Ok(image)
+    }
+
+    /// Resolve an opaque image reference and re-verify the backing file digest.
+    pub fn resolve_managed_image(&self, reference: &str) -> Result<ManagedImage, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn.query_row("SELECT document FROM image_catalog WHERE reference = ?1 AND enabled = 1",
+            [reference], |row| row.get(0)).optional()?;
+        let image: ManagedImage = serde_json::from_str(&document.ok_or(TenancyStoreError::ImageNotFound)?)?;
+        drop(conn);
+        let actual = sha256_file(&image.backing_path)?;
+        if !actual.eq_ignore_ascii_case(&image.sha256) { return Err(TenancyStoreError::ImageDigestMismatch); }
+        Ok(image)
+    }
+
+    pub fn list_managed_images(&self) -> Result<Vec<ManagedImage>, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare("SELECT document FROM image_catalog WHERE enabled = 1 ORDER BY reference")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut images = Vec::new();
+        for row in rows { images.push(serde_json::from_str(&row?)?); }
+        Ok(images)
     }
 
     pub fn register_workload(&self, workload: WorkloadIdentity) -> Result<WorkloadIdentity, TenancyStoreError> {
@@ -846,7 +887,19 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
         )?;
     }
 
+    if version < 7 {
+        connection.execute_batch("CREATE TABLE image_catalog (reference TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), document TEXT NOT NULL); PRAGMA user_version = 7;")?;
+    }
+
     Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, TenancyStoreError> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop { let read = file.read(&mut buffer)?; if read == 0 { break; } hasher.update(&buffer[..read]); }
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn credential_digest(api_key: &str) -> String {
