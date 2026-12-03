@@ -948,6 +948,29 @@ mod tests {
     }
 
     #[test]
+    fn managed_image_catalog_resolves_only_digest_verified_immutable_references() {
+        let (store, _, _) = setup();
+        let path = std::env::temp_dir().join(format!("vectolith-image-{}.qcow2", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"test image bytes").unwrap();
+        let digest = sha256_file(&path).unwrap();
+        let image = ManagedImage {
+            reference: "linux:stable-x86_64".into(), guest_os: "linux".into(),
+            format: "qcow2".into(), sha256: digest, backing_path: path.clone(),
+            virtual_size_bytes: 1024 * 1024 * 1024, enabled: true,
+        };
+        let registered = store.register_managed_image(image).unwrap();
+        assert!(registered.backing_path.is_absolute());
+        assert_eq!(store.resolve_managed_image("linux:stable-x86_64").unwrap(), registered);
+        assert_eq!(store.list_managed_images().unwrap(), vec![registered]);
+        assert!(matches!(store.register_managed_image(ManagedImage {
+            reference: "linux:stable-x86_64".into(), ..store.resolve_managed_image("linux:stable-x86_64").unwrap()
+        }), Err(TenancyStoreError::Database(_))));
+        std::fs::write(&path, b"tampered image bytes").unwrap();
+        assert!(matches!(store.resolve_managed_image("linux:stable-x86_64"), Err(TenancyStoreError::ImageDigestMismatch)));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn persists_tenant_scoped_instances_and_idempotency() {
         let (store, app, tenant) = setup();
         let first = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
