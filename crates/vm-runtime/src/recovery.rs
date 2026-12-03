@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
-use vm_core::{InstanceState};
+use vm_core::InstanceState;
 use vm_state::{Registry, TenancyStore, VmRecord, VmStatus};
 
 use crate::Runtime;
@@ -122,24 +122,7 @@ pub async fn recover_tenant_instances(
         let runtime_item = recover_one(registry, record).await?;
         let refreshed = registry.get(runtime_uuid)
             .context("reading runtime state after reconciliation")?;
-        let desired = match refreshed.status {
-            VmStatus::Running => match instance.state {
-                InstanceState::Starting | InstanceState::Recovering =>
-                    Some(InstanceState::Ready),
-                _ => None,
-            },
-            VmStatus::Stopped => match instance.state {
-                InstanceState::Stopping => Some(InstanceState::Stopped),
-                _ => None,
-            },
-            VmStatus::Failed => match instance.state {
-                InstanceState::Provisioning | InstanceState::Starting
-                | InstanceState::Ready | InstanceState::Busy
-                | InstanceState::Recovering => Some(InstanceState::Failed),
-                _ => None,
-            },
-            VmStatus::Defined | VmStatus::Stopping => None,
-        };
+        let desired = logical_recovery_target(instance.state, refreshed.status);
 
         let mut logical_state_after = instance.state;
         let mut detail = runtime_item.detail.clone();
@@ -283,9 +266,52 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
     }
 }
 
+
+fn logical_recovery_target(
+    logical: InstanceState,
+    runtime: VmStatus,
+) -> Option<InstanceState> {
+    match runtime {
+        VmStatus::Running if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
+            Some(InstanceState::Ready),
+        VmStatus::Stopped if logical == InstanceState::Stopping =>
+            Some(InstanceState::Stopped),
+        VmStatus::Failed if matches!(
+            logical,
+            InstanceState::Provisioning | InstanceState::Starting | InstanceState::Ready
+                | InstanceState::Busy | InstanceState::Recovering
+        ) => Some(InstanceState::Failed),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_recovery_only_applies_safe_lifecycle_repairs() {
+        assert_eq!(
+            logical_recovery_target(InstanceState::Starting, VmStatus::Running),
+            Some(InstanceState::Ready)
+        );
+        assert_eq!(
+            logical_recovery_target(InstanceState::Stopping, VmStatus::Stopped),
+            Some(InstanceState::Stopped)
+        );
+        assert_eq!(
+            logical_recovery_target(InstanceState::Ready, VmStatus::Failed),
+            Some(InstanceState::Failed)
+        );
+        assert_eq!(
+            logical_recovery_target(InstanceState::Deleted, VmStatus::Running),
+            None
+        );
+        assert_eq!(
+            logical_recovery_target(InstanceState::Ready, VmStatus::Running),
+            None
+        );
+    }
 
     #[test]
     fn report_counts_only_unresolved_recovery_items() {
