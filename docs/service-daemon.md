@@ -105,3 +105,5 @@ The endpoint rejects missing or invalid credentials, empty subject/idempotency v
 - `GET /v1/tenants/{external_subject}/operations/{operation_id}` applies the same application and tenant scope before returning the durable operation.
 
 Both endpoints require `x-api-key`. Unknown identifiers and cross-tenant access are reported as not found, avoiding disclosure of records outside the authenticated application. UUIDs are required for instance and operation identifiers.
+
+Cgroup identity is persisted in tenancy schema v10 before QEMU is launched. The database stores the canonical delegated root and instance UUID relative path together with the enforced memory, CPU, and PID limits. The binding is immutable and lease-owned. This enables deterministic recovery checks; it does not itself prove that the kernel cgroup exists or that QEMU is still attached. Instances created before this migration have no cgroup binding and must be treated as legacy/unverified until explicitly reconciled.
