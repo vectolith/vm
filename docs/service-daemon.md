@@ -16,9 +16,11 @@ The daemon performs these steps in order:
 
 A reconciliation error aborts startup. An ambiguous recovery result does not
 abort the process, but readiness remains blocked and the readiness endpoint
-returns HTTP 503. Tenant API routes are available only after startup recovery
-has completed; readiness remains an operational signal and is not yet checked
-inside every request handler.
+returns HTTP 503. The HTTP listener still serves health checks and tenant-scoped
+read endpoints while blocked. Instance creation is rejected with HTTP 503 and
+error code `service_not_ready` until startup recovery has completed without
+unresolved items. Readiness is established once at startup; this is not a live
+recovery controller.
 
 ## Configuration
 
@@ -51,8 +53,9 @@ controller.
 
 ## Current boundary
 
-The daemon implements application API-key authentication, tenant-scoped
-logical instance creation, and tenant-scoped instance/operation reads. It does
+The daemon implements application API-key authentication, readiness-gated
+tenant-scoped logical instance creation, and tenant-scoped instance/operation
+reads. It does
 not yet execute provisioning operations, expose workload execution, deliver
 events, issue credentials over HTTP, or provide dynamic readiness transitions.
 It is not yet a remotely deployable virtualization control plane.
