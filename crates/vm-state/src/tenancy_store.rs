@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -1604,6 +1604,17 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              );
              CREATE INDEX instance_cgroup_root_idx ON instance_cgroup_bindings(root_path);
              PRAGMA user_version = 10;
+             COMMIT;"
+        )?;
+    }
+
+    if version < 11 {
+        connection.execute_batch(
+            "BEGIN IMMEDIATE;
+             UPDATE instance_capacity_reservations
+             SET memory_mib = memory_mib + 256
+             WHERE compute_active = 1;
+             PRAGMA user_version = 11;
              COMMIT;"
         )?;
     }
