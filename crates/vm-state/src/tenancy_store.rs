@@ -3,10 +3,10 @@ use std::{path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 use thiserror::Error;
 use vm_core::{
     Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec,
-    InstanceState, Tenant, TenantId, WorkloadIdentity, WorkloadId,
+    InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -28,6 +28,32 @@ pub enum TenancyStoreError {
     UnsupportedSchema(i64),
     #[error("database mutex was poisoned")]
     LockPoisoned,
+    #[error("invalid instance state transition")]
+    InvalidInstanceTransition,
+}
+
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationStatus {
+    Accepted,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ProvisioningOperation {
+    pub id: OperationId,
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    pub kind: String,
+    pub status: OperationStatus,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+    pub error: Option<String>,
 }
 
 /// Transactional SQLite persistence for service-level tenancy records.
@@ -156,6 +182,26 @@ impl TenancyStore {
             params![instance.id.to_string(), application_id.to_string(),
                 tenant_id.to_string(), provisioning_key, serde_json::to_string(&instance)?],
         )?;
+
+        let operation = ProvisioningOperation {
+            id: OperationId::new(),
+            application_id,
+            tenant_id,
+            instance_id: instance.id,
+            kind: "provision_instance".into(),
+            status: OperationStatus::Accepted,
+            created_at_unix: now,
+            updated_at_unix: now,
+            error: None,
+        };
+        tx.execute(
+            "INSERT INTO operations
+             (id, application_id, tenant_id, instance_id, status, document)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![operation.id.to_string(), application_id.to_string(),
+                tenant_id.to_string(), instance.id.to_string(),
+                "accepted", serde_json::to_string(&operation)?],
+        )?;
         tx.commit()?;
         Ok(instance)
     }
@@ -194,6 +240,84 @@ impl TenancyStore {
             |row| row.get(0),
         ).optional()?;
         Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
+    }
+
+
+    pub fn get_operation(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        operation_id: OperationId,
+    ) -> Result<ProvisioningOperation, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn.query_row(
+            "SELECT document FROM operations
+             WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![operation_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
+    }
+
+    /// Updates the logical instance and its latest provisioning operation atomically.
+    /// State changes are constrained to the service lifecycle; host execution is separate.
+    pub fn transition_instance(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+        next: InstanceState,
+        error: Option<String>,
+    ) -> Result<Instance, TenancyStoreError> {
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let document: Option<String> = tx.query_row(
+            "SELECT document FROM instances
+             WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        let mut instance: Instance = serde_json::from_str(
+            &document.ok_or(TenancyStoreError::NotFound)?
+        )?;
+        if !valid_instance_transition(instance.state, next) {
+            return Err(TenancyStoreError::InvalidInstanceTransition);
+        }
+        instance.state = next;
+        instance.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2 AND application_id = ?3 AND tenant_id = ?4",
+            params![serde_json::to_string(&instance)?, instance_id.to_string(),
+                application_id.to_string(), tenant_id.to_string()],
+        )?;
+
+        let operation_doc: Option<String> = tx.query_row(
+            "SELECT document FROM operations
+             WHERE instance_id = ?1 AND application_id = ?2 AND tenant_id = ?3
+             ORDER BY rowid DESC LIMIT 1",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(document) = operation_doc {
+            let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
+            operation.updated_at_unix = now_unix();
+            operation.error = error;
+            operation.status = match next {
+                InstanceState::Ready | InstanceState::Stopped | InstanceState::Deleted =>
+                    OperationStatus::Succeeded,
+                InstanceState::Failed => OperationStatus::Failed,
+                InstanceState::Provisioning | InstanceState::Starting | InstanceState::Recovering =>
+                    OperationStatus::Running,
+                InstanceState::Busy | InstanceState::Stopping => operation.status,
+            };
+            tx.execute(
+                "UPDATE operations SET status = ?1, document = ?2 WHERE id = ?3",
+                params![format!("{:?}", operation.status).to_lowercase(),
+                    serde_json::to_string(&operation)?, operation.id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(instance)
     }
 
     pub fn authorize_workload(
@@ -258,7 +382,36 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
         )?;
         tx.commit()?;
     }
+    if version < 2 {
+        connection.execute_batch(
+            "CREATE TABLE operations (
+                id TEXT PRIMARY KEY NOT NULL,
+                application_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                instance_id TEXT NOT NULL REFERENCES instances(id),
+                status TEXT NOT NULL,
+                document TEXT NOT NULL,
+                FOREIGN KEY(tenant_id, application_id) REFERENCES tenants(id, application_id)
+             );
+             CREATE INDEX operations_instance_idx ON operations(instance_id, rowid);
+             PRAGMA user_version = 2;"
+        )?;
+    }
     Ok(())
+}
+
+fn valid_instance_transition(from: InstanceState, to: InstanceState) -> bool {
+    matches!((from, to),
+        (InstanceState::Provisioning, InstanceState::Starting | InstanceState::Failed | InstanceState::Deleting)
+        | (InstanceState::Starting, InstanceState::Ready | InstanceState::Failed | InstanceState::Recovering | InstanceState::Stopping)
+        | (InstanceState::Ready, InstanceState::Busy | InstanceState::Stopping | InstanceState::Failed | InstanceState::Recovering | InstanceState::Deleting)
+        | (InstanceState::Busy, InstanceState::Ready | InstanceState::Stopping | InstanceState::Failed | InstanceState::Recovering)
+        | (InstanceState::Stopping, InstanceState::Stopped | InstanceState::Failed | InstanceState::Recovering)
+        | (InstanceState::Stopped, InstanceState::Starting | InstanceState::Deleting)
+        | (InstanceState::Recovering, InstanceState::Ready | InstanceState::Failed | InstanceState::Stopping)
+        | (InstanceState::Failed, InstanceState::Recovering | InstanceState::Deleting)
+        | (InstanceState::Deleting, InstanceState::Deleted | InstanceState::Failed)
+    )
 }
 
 fn now_unix() -> u64 {
@@ -293,6 +446,10 @@ mod tests {
         let first = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
         let repeated = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
         assert_eq!(first.id, repeated.id);
+        let conn = store.connection.lock().unwrap();
+        let operation_count: i64 = conn.query_row("SELECT COUNT(*) FROM operations", [], |row| row.get(0)).unwrap();
+        assert_eq!(operation_count, 1);
+        drop(conn);
         assert_eq!(store.get_instance(app.id, tenant.id, first.id).unwrap(), first);
         assert!(matches!(
             store.create_instance(app.id, tenant.id, "request-1", InstanceSpec {
@@ -302,6 +459,26 @@ mod tests {
         assert!(matches!(
             store.get_instance(ApplicationId::new(), tenant.id, first.id),
             Err(TenancyStoreError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn lifecycle_updates_are_validated_and_operations_are_durable() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "lifecycle-1", spec()).unwrap();
+        let mut stmt = store.connection.lock().unwrap();
+        let operation_id: String = stmt.query_row("SELECT id FROM operations LIMIT 1", [], |row| row.get(0)).unwrap();
+        drop(stmt);
+        let op_id = OperationId(uuid::Uuid::parse_str(&operation_id).unwrap());
+        let op = store.get_operation(app.id, tenant.id, op_id).unwrap();
+        assert_eq!(op.status, OperationStatus::Accepted);
+        store.transition_instance(app.id, tenant.id, instance.id, InstanceState::Starting, None).unwrap();
+        let running = store.transition_instance(app.id, tenant.id, instance.id, InstanceState::Ready, None).unwrap();
+        assert_eq!(running.state, InstanceState::Ready);
+        assert_eq!(store.get_operation(app.id, tenant.id, op_id).unwrap().status, OperationStatus::Succeeded);
+        assert!(matches!(
+            store.transition_instance(app.id, tenant.id, instance.id, InstanceState::Provisioning, None),
+            Err(TenancyStoreError::InvalidInstanceTransition)
         ));
     }
 
