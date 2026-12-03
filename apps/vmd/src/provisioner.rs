@@ -334,6 +334,7 @@ async fn provision_one(
             registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
         }
     }
+    tenancy.validate_operation_claim(operation_id, worker_id, instance_id)?;
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
 
     let start_config = config.clone();
