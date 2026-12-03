@@ -96,6 +96,66 @@ pub fn create_qcow2(path: &Path, virtual_size_bytes: u64) -> Result<DiskInfo, St
     inspect(path)
 }
 
+/// Create a writable QCOW2 overlay over an existing QCOW2 backing image.
+///
+/// The backing image is canonicalized before use and must already be a regular
+/// file. The target must be a new path in an existing directory; this function
+/// never modifies the backing image or overwrites an existing target.
+pub fn create_qcow2_overlay(
+    backing_image: &Path,
+    target: &Path,
+) -> Result<DiskInfo, StorageError> {
+    validate_disk_path(backing_image)?;
+    validate_disk_path(target)?;
+    if !backing_image.is_file() {
+        return Err(StorageError::InvalidMetadata(format!(
+            "backing image does not exist or is not a regular file: {}",
+            backing_image.display()
+        )));
+    }
+    let backing = backing_image.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let backing_info = inspect(&backing)?;
+    if backing_info.format != "qcow2" {
+        return Err(StorageError::UnsupportedFormat);
+    }
+    if target.exists() {
+        return Err(StorageError::AlreadyExists(target.to_path_buf()));
+    }
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/"));
+    if !parent.is_dir() {
+        return Err(StorageError::ParentMissing(parent.to_path_buf()));
+    }
+    let canonical_parent = parent.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let file_name = target.file_name().ok_or_else(|| {
+        StorageError::InvalidMetadata("overlay target must name a file".into())
+    })?;
+    let canonical_target = canonical_parent.join(file_name);
+    if canonical_target == backing {
+        return Err(StorageError::InvalidMetadata(
+            "overlay target cannot be the backing image".into()
+        ));
+    }
+
+    let output = Command::new("qemu-img")
+        .arg("create")
+        .arg("-f").arg("qcow2")
+        .arg("-F").arg("qcow2")
+        .arg("-b").arg(&backing)
+        .arg("-o").arg("compat=1.1")
+        .arg(&canonical_target)
+        .output()
+        .map_err(|error| StorageError::QemuImg(error.to_string()))?;
+    if !output.status.success() {
+        return Err(StorageError::QemuImg(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned()
+        ));
+    }
+    inspect(&canonical_target)
+}
+
 /// Inspect a disk image using qemu-img's machine-readable JSON output.
 pub fn inspect(path: &Path) -> Result<DiskInfo, StorageError> {
     validate_disk_path(path)?;
