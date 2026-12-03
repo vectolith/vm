@@ -55,8 +55,10 @@ controller.
 
 The daemon implements application API-key authentication, readiness-gated
 tenant-scoped logical instance creation, and tenant-scoped instance/operation
-reads. It does
-not yet execute provisioning operations, expose workload execution, deliver
+reads. The tenancy store supports durable, exclusive worker leases for accepted
+provisioning operations, including expiry-based reclaim and release by the
+current owner. No background worker consumes those claims yet, so provisioning
+is not executed. The daemon also does not expose workload execution, deliver
 events, issue credentials over HTTP, or provide dynamic readiness transitions.
 It is not yet a remotely deployable virtualization control plane.
 
