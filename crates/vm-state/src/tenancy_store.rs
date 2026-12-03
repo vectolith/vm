@@ -1489,6 +1489,45 @@ mod tests {
     }
 
     #[test]
+    fn provisioning_completion_atomically_binds_runtime_and_marks_ready() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "atomic-runtime-completion", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        store.transition_instance_claim(claim.operation.id, "worker-a", InstanceState::Starting).unwrap();
+        let ready = store.complete_provisioning_claim(
+            claim.operation.id, "worker-a", "runtime-atomic-001",
+        ).unwrap();
+        assert_eq!(ready.state, InstanceState::Ready);
+        let binding = store.get_runtime_binding(app.id, tenant.id, instance.id).unwrap();
+        assert_eq!(binding.runtime_vm_id, "runtime-atomic-001");
+        assert_eq!(store.get_operation(app.id, tenant.id, claim.operation.id).unwrap().status,
+            OperationStatus::Succeeded);
+    }
+
+    #[test]
+    fn expired_claim_cannot_commit_runtime_binding() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "expired-runtime-completion", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        store.transition_instance_claim(claim.operation.id, "worker-a", InstanceState::Starting).unwrap();
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute("UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()]).unwrap();
+        }
+        assert!(matches!(
+            store.complete_provisioning_claim(claim.operation.id, "worker-a", "runtime-expired-001"),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert_eq!(store.get_instance(app.id, tenant.id, instance.id).unwrap().state,
+            InstanceState::Starting);
+        assert!(matches!(
+            store.get_runtime_binding(app.id, tenant.id, instance.id),
+            Err(TenancyStoreError::NotFound)
+        ));
+    }
+
+    #[test]
     fn expired_operation_claim_cannot_complete_instance() {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "expired-completion", spec()).unwrap();
