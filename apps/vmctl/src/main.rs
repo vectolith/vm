@@ -372,17 +372,18 @@ async fn main() -> Result<()> {
                                             expected.device_id, expected.node_name),
                                         Some(actual) => {
                                             matched.insert(expected.device_id.as_str());
-                                            let node_ok = actual.node_name.as_deref()
-                                                .map(|node| node == expected.node_name)
-                                                .unwrap_or(false);
+                                            let node_match = actual.node_name.as_deref()
+                                                .map(|node| node == expected.node_name);
                                             let expected_path = expected.path.to_string_lossy();
-                                            let path_ok = actual.file.as_deref()
-                                                .map(|path| path == expected_path.as_ref())
-                                                .unwrap_or(false);
-                                            if !node_ok || !path_ok {
-                                                println!("  DISK_MISMATCH: {} node_match={} path_match={} actual_node={:?} actual_file={:?}",
-                                                    expected.device_id, node_ok, path_ok,
+                                            let path_match = actual.file.as_deref()
+                                                .map(|path| path == expected_path.as_ref());
+                                            if node_match == Some(false) || path_match == Some(false) {
+                                                println!("  DISK_MISMATCH: {} node_match={:?} path_match={:?} actual_node={:?} actual_file={:?}",
+                                                    expected.device_id, node_match, path_match,
                                                     actual.node_name, actual.file);
+                                            } else if node_match.is_none() || path_match.is_none() {
+                                                println!("  DISK_UNVERIFIED: {} node_match={:?} path_match={:?}",
+                                                    expected.device_id, node_match, path_match);
                                             } else {
                                                 println!("  DISK_MATCH: {}", expected.device_id);
                                             }
