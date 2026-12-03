@@ -979,6 +979,24 @@ impl TenancyStore {
         Ok(instance)
     }
 
+    /// Verify that a worker still owns the live provisioning lease for an instance.
+    pub fn validate_operation_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+    ) -> Result<(), TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let owned: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running'
+             AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now_unix()],
+            |row| row.get(0),
+        )?;
+        if owned { Ok(()) } else { Err(TenancyStoreError::OperationClaimLost) }
+    }
+
     /// Move a claimed provisioning instance into Starting. The active
     /// operation lease is checked in the same transaction as the state update.
     pub fn transition_instance_claim(
