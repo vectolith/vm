@@ -976,6 +976,21 @@ mod tests {
         let registered = store.register_managed_image(image).unwrap();
         assert!(registered.backing_path.is_absolute());
         assert_eq!(store.resolve_managed_image("linux:stable-x86_64").unwrap(), registered);
+        let request = InstanceSpec {
+            profile: "small".into(),
+            resources: ResourceProfile {
+                vcpus: 2, memory_mib: 2048, disk_capacity_bytes: 2 * 1024 * 1024 * 1024,
+            },
+            guest_os: "linux".into(),
+            image_reference: "linux:stable-x86_64".into(),
+        };
+        assert_eq!(store.resolve_image_for_instance(&request).unwrap(), registered);
+        let mut undersized = request.clone();
+        undersized.resources.disk_capacity_bytes = registered.virtual_size_bytes - 1;
+        assert!(matches!(
+            store.resolve_image_for_instance(&undersized),
+            Err(TenancyStoreError::Validation(_))
+        ));
         assert_eq!(store.list_managed_images().unwrap(), vec![registered]);
         assert!(matches!(store.register_managed_image(ManagedImage {
             reference: "linux:stable-x86_64".into(), ..store.resolve_managed_image("linux:stable-x86_64").unwrap()
