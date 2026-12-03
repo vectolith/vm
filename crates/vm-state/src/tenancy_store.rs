@@ -374,8 +374,10 @@ impl TenancyStore {
             [instance_id.to_string()], |row| row.get(0),
         ).optional()?;
         let instance: Instance = serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
-        if instance.spec.image_reference != image.reference {
-            return Err(TenancyStoreError::Validation("allocation image does not match instance request".into()));
+        image.validate_for_instance(&instance.spec)
+            .map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        if capacity_bytes != instance.spec.resources.disk_capacity_bytes {
+            return Err(TenancyStoreError::Validation("allocation capacity must equal the instance disk capacity".into()));
         }
         tx.execute(
             "INSERT INTO disk_allocations (instance_id, status, document) VALUES (?1, 'reserved', ?2)",
@@ -420,9 +422,15 @@ impl TenancyStore {
         if !valid { return Err(TenancyStoreError::InvalidDiskAllocationTransition); }
         allocation.status = next.clone();
         allocation.updated_at_unix = now_unix();
+        let status = match next {
+            DiskAllocationStatus::Reserved => "reserved",
+            DiskAllocationStatus::Creating => "creating",
+            DiskAllocationStatus::Allocated => "allocated",
+            DiskAllocationStatus::Failed => "failed",
+        };
         tx.execute(
             "UPDATE disk_allocations SET status = ?2, document = ?3 WHERE instance_id = ?1",
-            params![instance_id.to_string(), serde_json::to_string(&next)?.to_lowercase(), serde_json::to_string(&allocation)?],
+            params![instance_id.to_string(), status, serde_json::to_string(&allocation)?],
         )?;
         tx.commit()?;
         Ok(allocation)
@@ -1028,7 +1036,7 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
     }
 
     if version < 8 {
-        connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); PRAGMA user_version = 8;")?;
+        connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); CREATE UNIQUE INDEX disk_allocations_overlay_path_idx ON disk_allocations(json_extract(document, '$.overlay_path')); PRAGMA user_version = 8;")?;
     }
 
     Ok(())
