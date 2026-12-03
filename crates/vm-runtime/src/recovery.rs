@@ -68,7 +68,7 @@ impl TenantRecoveryReport {
             RecoveryAction::ProcessStillStopping
                 | RecoveryAction::ProcessStateUnverified
                 | RecoveryAction::UnexpectedProcess
-        )).count()
+        ) || item.detail.as_deref().is_some_and(|detail| detail.contains("was not applied"))).count()
     }
 }
 
