@@ -115,3 +115,19 @@ hypervisor. Before production use, the runtime needs durable state recovery,
 robust daemon supervision, safe shutdown verification, storage lifecycle
 management, network isolation, device policy, firmware/TPM provisioning,
 resource accounting, and integration tests against real guests.
+
+
+### Runtime disk hot-plug
+
+Additional QCOW2 disks can be attached to a running VM through QMP:
+
+```sh
+vectolith-vm attach-disk /run/vectolith/vm.qmp /var/lib/vectolith-vm/data.qcow2 data01
+vectolith-vm detach-disk /run/vectolith/vm.qmp data01
+```
+
+The VM must be registered and running. Attachment creates a QEMU block node
+and a VirtIO block device. Detachment currently sends QMP `device_del` and
+reports that removal was requested; it does not yet wait for the asynchronous
+`DEVICE_DELETED` event or remove the associated block node. Guest-side
+unmounting and flushing must happen before requesting removal.
