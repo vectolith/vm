@@ -170,7 +170,11 @@ async fn main() -> anyhow::Result<()> {
     let data_dir = data_root.path().to_path_buf();
     let daemon_lock = OpenOptions::new()
         .read(true).write(true).create(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(data_dir.join("daemon.lock"))?;
+    if !daemon_lock.metadata()?.file_type().is_file() {
+        anyhow::bail!("daemon lock path is not a regular file");
+    }
     if unsafe { libc::flock(daemon_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         anyhow::bail!("another VECTOLITH VM daemon already holds the data-directory lock");
     }
