@@ -18,14 +18,21 @@ impl ManagedDiskRoot {
         if !requested.is_absolute() {
             return Err(StorageError::RelativePath);
         }
-        if !requested.exists() {
-            let parent = requested.parent().filter(|p| !p.as_os_str().is_empty())
-                .ok_or_else(|| StorageError::InvalidMetadata("disk root must have a parent".into()))?;
-            if !parent.is_dir() {
-                return Err(StorageError::ParentMissing(parent.to_path_buf()));
+        match fs::symlink_metadata(requested) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(StorageError::InvalidMetadata("disk root must not be a symbolic link".into()));
             }
-            DirBuilder::new().mode(0o700).create(requested)
-                .map_err(|error| StorageError::InvalidMetadata(format!("cannot create private disk root: {error}")))?;
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let parent = requested.parent().filter(|p| !p.as_os_str().is_empty())
+                    .ok_or_else(|| StorageError::InvalidMetadata("disk root must have a parent".into()))?;
+                if !parent.is_dir() {
+                    return Err(StorageError::ParentMissing(parent.to_path_buf()));
+                }
+                DirBuilder::new().mode(0o700).create(requested)
+                    .map_err(|error| StorageError::InvalidMetadata(format!("cannot create private disk root: {error}")))?;
+            }
+            Err(error) => return Err(StorageError::InvalidMetadata(error.to_string())),
         }
         let canonical = requested.canonicalize()
             .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
@@ -87,6 +94,17 @@ mod tests {
         assert!(root.validate_overlay_path(instance, &expected).is_ok());
         assert!(root.validate_overlay_path(instance, Path::new("/tmp/attacker.qcow2")).is_err());
         fs::remove_dir(root_path).unwrap();
+    }
+
+    #[test]
+    fn rejects_symbolic_link_root() {
+        let target = unique_root();
+        let link = unique_root();
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(ManagedDiskRoot::open(&link).is_err());
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(target).unwrap();
     }
 
     #[test]
