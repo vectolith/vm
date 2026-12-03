@@ -156,6 +156,59 @@ pub fn create_qcow2_overlay(
     inspect(&canonical_target)
 }
 
+/// Create a writable QCOW2 overlay with an explicit guest-visible capacity.
+pub fn create_qcow2_overlay_with_capacity(
+    backing_image: &Path,
+    target: &Path,
+    capacity_bytes: u64,
+) -> Result<DiskInfo, StorageError> {
+    validate_disk_path(backing_image)?;
+    validate_disk_path(target)?;
+    if capacity_bytes == 0 { return Err(StorageError::InvalidSize); }
+    if !backing_image.is_file() {
+        return Err(StorageError::InvalidMetadata(format!(
+            "backing image does not exist or is not a regular file: {}",
+            backing_image.display()
+        )));
+    }
+    let backing = backing_image.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let backing_info = inspect(&backing)?;
+    if backing_info.format != "qcow2" { return Err(StorageError::UnsupportedFormat); }
+    if capacity_bytes < backing_info.virtual_size_bytes {
+        return Err(StorageError::InvalidSize);
+    }
+    if target.exists() { return Err(StorageError::AlreadyExists(target.to_path_buf())); }
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/"));
+    if !parent.is_dir() { return Err(StorageError::ParentMissing(parent.to_path_buf())); }
+    let canonical_parent = parent.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let file_name = target.file_name().ok_or_else(|| StorageError::InvalidMetadata(
+        "overlay target must name a file".into()
+    ))?;
+    let canonical_target = canonical_parent.join(file_name);
+    if canonical_target == backing {
+        return Err(StorageError::InvalidMetadata("overlay target cannot be the backing image".into()));
+    }
+    let options = format!("compat=1.1,size={capacity_bytes}");
+    let output = Command::new("qemu-img")
+        .arg("create").arg("-f").arg("qcow2").arg("-F").arg("qcow2")
+        .arg("-b").arg(&backing).arg("-o").arg(options).arg(&canonical_target)
+        .output().map_err(|error| StorageError::QemuImg(error.to_string()))?;
+    if !output.status.success() {
+        return Err(StorageError::QemuImg(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    }
+    let created = inspect(&canonical_target)?;
+    if created.virtual_size_bytes != capacity_bytes {
+        return Err(StorageError::InvalidMetadata(format!(
+            "overlay virtual size {} does not match requested capacity {}",
+            created.virtual_size_bytes, capacity_bytes
+        )));
+    }
+    Ok(created)
+}
+
 /// Inspect a disk image using qemu-img's machine-readable JSON output.
 pub fn inspect(path: &Path) -> Result<DiskInfo, StorageError> {
     validate_disk_path(path)?;
@@ -278,6 +331,18 @@ mod tests {
         assert!(matches!(
             create_qcow2_overlay(&missing, &target),
             Err(StorageError::InvalidMetadata(_))
+        ));
+    }
+
+    #[test]
+    fn capacity_overlay_rejects_invalid_inputs_before_qemu_img() {
+        assert!(matches!(
+            create_qcow2_overlay_with_capacity(Path::new("base.qcow2"), Path::new("/tmp/overlay.qcow2"), 1024),
+            Err(StorageError::RelativePath)
+        ));
+        assert!(matches!(
+            create_qcow2_overlay_with_capacity(Path::new("/tmp/base.qcow2"), Path::new("/tmp/overlay.qcow2"), 0),
+            Err(StorageError::InvalidSize)
         ));
     }
 
