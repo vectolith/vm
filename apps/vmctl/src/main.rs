@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf, time::Duration};
 use uuid::Uuid;
 use vm_core::VmConfig;
 use vm_runtime::Runtime;
@@ -26,7 +26,21 @@ enum Commands {
         registry: Option<PathBuf>,
     },
     Status { qmp_socket: PathBuf },
-    Shutdown { qmp_socket: PathBuf, #[arg(long)] registry: Option<PathBuf> },
+    Shutdown {
+        qmp_socket: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        timeout_secs: u64,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    ForceStop {
+        qmp_socket: PathBuf,
+        #[arg(long, default_value_t = 15)]
+        timeout_secs: u64,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    Reconcile { #[arg(long)] registry: Option<PathBuf> },
     List { #[arg(long)] registry: Option<PathBuf> },
     Show { uuid: Uuid, #[arg(long)] registry: Option<PathBuf> },
 }
@@ -91,27 +105,77 @@ async fn main() -> Result<()> {
                 let _ = registry.transition(vm.vm.uuid, VmStatus::Failed, Some(error.to_string()));
                 return Err(error);
             }
+            if !Runtime::is_running(&pidfile, &qmp_socket)? {
+                let error = anyhow::anyhow!("QEMU process exited before startup completed");
+                let _ = registry.transition(vm.vm.uuid, VmStatus::Failed, Some(error.to_string()));
+                return Err(error);
+            }
             registry.transition(vm.vm.uuid, VmStatus::Running, None)?;
             println!("VM launched: {} ({})", vm.vm.name, vm.vm.uuid);
         }
         Commands::Status { qmp_socket } => {
             println!("{}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
         }
-        Commands::Shutdown { qmp_socket, registry: registry_path } => {
+        Commands::Shutdown { qmp_socket, timeout_secs, registry: registry_path } => {
             let registry = open_registry(registry_path)?;
             let record = registry.list()?.into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
-            registry.transition(record.config.vm.uuid, VmStatus::Stopping, None)?;
-            if let Err(error) = Runtime::qmp_command(&qmp_socket, "system_powerdown").await {
-                let _ = registry.transition(
-                    record.config.vm.uuid,
-                    VmStatus::Failed,
-                    Some(error.to_string()),
-                );
-                return Err(error);
+
+            if record.status == VmStatus::Running {
+                registry.transition(record.config.vm.uuid, VmStatus::Stopping, None)?;
+            } else if record.status != VmStatus::Stopping {
+                bail!("cannot gracefully shut down VM in state {}", record.status.as_str());
             }
-            println!("Graceful shutdown requested for {}", record.config.vm.name);
+
+            Runtime::graceful_shutdown(
+                &record.pidfile,
+                &record.qmp_socket,
+                Duration::from_secs(timeout_secs),
+            ).await?;
+            registry.transition(record.config.vm.uuid, VmStatus::Stopped, None)?;
+            println!("VM stopped: {}", record.config.vm.name);
+        }
+        Commands::ForceStop { qmp_socket, timeout_secs, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+
+            if record.status == VmStatus::Running {
+                registry.transition(record.config.vm.uuid, VmStatus::Stopping, None)?;
+            } else if record.status != VmStatus::Stopping {
+                bail!("cannot force-stop VM in state {}", record.status.as_str());
+            }
+
+            Runtime::force_stop(
+                &record.pidfile,
+                &record.qmp_socket,
+                Duration::from_secs(timeout_secs),
+            ).await?;
+            registry.transition(record.config.vm.uuid, VmStatus::Stopped, None)?;
+            println!("VM forcibly powered off: {}", record.config.vm.name);
+        }
+        Commands::Reconcile { registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            for record in registry.list()? {
+                let id = record.config.vm.uuid;
+                match record.status {
+                    VmStatus::Starting if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
+                        registry.transition(id, VmStatus::Failed, Some("QEMU process absent during reconciliation".into()))?;
+                        println!("{}: starting -> failed", record.config.vm.name);
+                    }
+                    VmStatus::Running if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
+                        registry.transition(id, VmStatus::Failed, Some("QEMU process exited unexpectedly".into()))?;
+                        println!("{}: running -> failed", record.config.vm.name);
+                    }
+                    VmStatus::Stopping if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
+                        registry.transition(id, VmStatus::Stopped, None)?;
+                        println!("{}: stopping -> stopped", record.config.vm.name);
+                    }
+                    _ => {}
+                }
+            }
         }
         Commands::List { registry: registry_path } => {
             let registry = open_registry(registry_path)?;
