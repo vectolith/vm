@@ -329,26 +329,6 @@ async fn provision_one(
     };
     config.validate_for_initial_backend()?;
 
-    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT is not configured"))?;
-    let cgroup_root = validate_delegated_root(&cgroup_root)?;
-    let memory_max_bytes = instance.spec.resources.memory_mib
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| anyhow::anyhow!("requested memory overflows cgroup byte limit"))?;
-    let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
-        .checked_mul(100_000)
-        .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
-    let cgroup_limits = CgroupLimits {
-        memory_max_bytes,
-        cpu_quota_micros,
-        cpu_period_micros: 100_000,
-        pids_max: 4096,
-    };
-    let instance_cgroup = InstanceCgroup::create(
-        &cgroup_root, &instance_id.to_string(), cgroup_limits,
-    )?;
-
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
     match registry.get(instance_id.0) {
@@ -372,6 +352,26 @@ async fn provision_one(
             registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
         }
     }
+    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT is not configured"))?;
+    let cgroup_root = validate_delegated_root(&cgroup_root)?;
+    let memory_max_bytes = instance.spec.resources.memory_mib
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| anyhow::anyhow!("requested memory overflows cgroup byte limit"))?;
+    let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
+        .checked_mul(100_000)
+        .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
+    let cgroup_limits = CgroupLimits {
+        memory_max_bytes,
+        cpu_quota_micros,
+        cpu_period_micros: 100_000,
+        pids_max: 4096,
+    };
+    let instance_cgroup = InstanceCgroup::create(
+        &cgroup_root, &instance_id.to_string(), cgroup_limits,
+    )?;
+
     tenancy.validate_operation_claim(operation_id, worker_id, instance_id)?;
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
 
