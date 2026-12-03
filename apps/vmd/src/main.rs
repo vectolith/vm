@@ -94,6 +94,9 @@ async fn create_instance(
     if request.external_subject.trim().is_empty() || request.idempotency_key.trim().is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(ErrorResponse { error: "invalid_request" })));
     }
+    if !request.spec.guest_os.eq_ignore_ascii_case("linux") {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(ErrorResponse { error: "unsupported_guest_os" })));
+    }
     let tenant = state.tenancy
         .get_tenant_by_external_subject(application_id, &request.external_subject)
         .map_err(api_error)?;
