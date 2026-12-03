@@ -9,3 +9,4 @@ anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 vm-core = { path = "../vm-core" }
+vm-state = { path = "../vm-state" }
