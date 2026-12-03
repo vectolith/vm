@@ -70,14 +70,19 @@ Live VirtIO disk hot-plug is available through QMP:
 ```sh
 vectolith-vm attach-disk /run/user/1000/vectolith/example.sock /var/lib/vectolith-vm/disks/data.qcow2 data01
 vectolith-vm detach-disk /run/user/1000/vectolith/example.sock data01 --timeout-secs 30
+vectolith-vm disk-list /run/user/1000/vectolith/example.sock
 ```
 
-The target VM must be running. The guest operating system must support VirtIO
-block devices and recognize the attached disk before it can be used. Detach
-waits for QEMU's `DEVICE_DELETED` event before removing the block node; the
-guest should unmount and flush the disk before requesting detach. The runtime
-does not yet persist hot-plugged device inventory in the VM registry, and
-external snapshot chains remain future work.
+The target VM must be registered and running. The guest operating system must
+support VirtIO block devices and recognize the attached disk before it can be
+used. The registry records device ID, canonical disk path, QEMU block-node
+name, and attachment time. Use `disk-list` to inspect the recorded inventory.
+Registered disks are reattached during the next VM startup; startup fails
+closed and powers down the VM if a recorded disk cannot be restored. Detach
+waits for QEMU's `DEVICE_DELETED` event and removes the block node; the guest
+must unmount and flush the disk before requesting detach. Registry persistence
+is local and single-writer, not a substitute for a transactional daemon store.
+External snapshot chains remain future work.
 
 ## Validate and run
 
