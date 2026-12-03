@@ -11,3 +11,4 @@ tokio.workspace = true
 vm-core = { path = "../vm-core" }
 vm-state = { path = "../vm-state" }
 libc.workspace = true
+uuid.workspace = true
