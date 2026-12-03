@@ -24,15 +24,24 @@ This reduces the risk of treating a reused PID as the VM process.
 
 ## Reconciliation
 
-`vectolith-vm reconcile` compares registry states with live QEMU processes:
+`vectolith-vm reconcile` is a read-only diagnostic operation. It reports
+registry lifecycle state against verified QEMU process identity, queries the
+QMP block inventory for live instances, and prints the registry's expected
+hot-attached disk inventory. It does not modify registry state, restart or
+stop guests, remove files, or attempt automatic repair.
 
-- `starting` with no matching process becomes `failed`.
-- `running` with no matching process becomes `failed`.
-- `stopping` with no matching process becomes `stopped`.
+A missing process for a registry state that expects an active VM is reported
+as drift. An unverifiable PID identity is reported separately from an absent
+process. If QMP cannot be reached, the block inventory is marked unavailable;
+it must not be interpreted as an empty inventory.
 
-Reconciliation does not automatically restart guests or kill unknown
-processes. A stale PID is only cleaned when it can be shown not to identify
-the configured QEMU instance.
+The current report exposes raw QMP `query-block` data alongside the expected
+attached-disk records. QEMU versions can differ in block-device response
+fields, so this is diagnostic evidence rather than a fully normalized
+device-by-device verdict. Exact reconciliation of boot disks, hot-plugged
+device IDs, node names, and backing paths remains under development.
+Corrective actions must be separately designed, explicitly authorized, and
+auditable; reconciliation itself is non-destructive.
 
 ## Boundaries
 
