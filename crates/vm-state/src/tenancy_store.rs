@@ -921,6 +921,25 @@ mod tests {
     }
 
     #[test]
+    fn expired_operation_claim_cannot_be_released_by_stale_owner() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "expired-release", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        assert_eq!(claim.operation.instance_id, instance.id);
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()],
+            ).unwrap();
+        }
+        assert!(!store.release_operation_claim(claim.operation.id, "worker-a").unwrap());
+        let reclaimed = store.claim_next_operation("worker-b", 60).unwrap().unwrap();
+        assert_eq!(reclaimed.operation.id, claim.operation.id);
+        assert_eq!(reclaimed.attempt, 2);
+    }
+
+    #[test]
     fn operation_lease_renewal_requires_current_unexpired_owner() {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "renew-1", spec()).unwrap();
