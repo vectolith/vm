@@ -19,11 +19,14 @@ QMP, host paths, or privileged host operations.
 The native CLI is an administrative and development client, not the product
 boundary. The intended integration surface includes a versioned HTTP API,
 language-specific SDKs, execution interfaces, and asynchronous events. The
-initial execution backend is Linux KVM/QEMU.
+initial execution backend is Linux KVM/QEMU. The first HTTP daemon provides
+startup-gated liveness and readiness endpoints; tenant API routes are not yet
+implemented.
 
 See [Product and service architecture](docs/product-and-service-architecture.md)
 for the tenancy model, service boundaries, execution contract, security
-requirements, and implementation sequence.
+requirements, and implementation sequence. See [Service daemon](docs/service-daemon.md)
+for daemon configuration and health endpoints.
 
 ## Initial scope
 
@@ -148,7 +151,8 @@ after a graceful shutdown request until process supervision is implemented.
 ## Project status
 
 This repository is an early development foundation, not a production-ready
-hypervisor. Before production use, the runtime needs durable state recovery,
-robust daemon supervision, safe shutdown verification, storage lifecycle
-management, network isolation, device policy, firmware/TPM provisioning,
-resource accounting, and integration tests against real guests.
+virtualization service. The service daemon now performs startup reconciliation
+and exposes health endpoints, but authenticated tenant APIs, robust ongoing
+daemon supervision, safe shutdown verification, storage lifecycle management,
+network isolation, device policy, firmware/TPM provisioning, resource
+accounting, and integration tests against real guests remain outstanding.
