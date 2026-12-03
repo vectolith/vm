@@ -63,6 +63,7 @@ impl Runtime {
             .arg("-smp").arg(config.hardware.cpus.to_string())
             .arg("-m").arg(config.hardware.memory_mb.to_string())
             .arg("-drive").arg(drive)
+            .arg("-nic").arg("none")
             .arg("-qmp").arg(&qmp)
             .arg("-daemonize")
             .arg("-pidfile").arg(pidfile)
