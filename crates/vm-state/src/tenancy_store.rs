@@ -923,8 +923,9 @@ impl TenancyStore {
         Ok(changed == 1)
     }
 
-    /// Finalize a provisioning operation and its logical instance atomically.
-    /// Only the current, unexpired lease owner may commit a terminal result.
+    /// Fail a provisioning operation and its logical instance atomically.
+    /// Successful activation must use complete_provisioning_claim so runtime
+    /// binding, capacity checks, and Ready state cannot be separated.
     pub fn complete_operation_claim(
         &self,
         operation_id: OperationId,
