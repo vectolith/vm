@@ -35,6 +35,20 @@ cargo test --workspace
 cargo build --workspace
 ```
 
+## Storage management
+
+Create and inspect QCOW2 disks through the VECTOLITH storage layer:
+
+```sh
+vectolith-vm create-disk /var/lib/vectolith-vm/disks/linux.qcow2 40
+vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
+```
+
+Disk creation refuses to overwrite an existing path. The storage crate invokes
+`qemu-img` directly and exposes backend-independent disk metadata to the rest
+of the workspace. Disk attachment, snapshots, and integrity workflows are not
+yet implemented.
+
 ## Validate and run
 
 Edit `configs/linux.toml` for your host paths, then:
