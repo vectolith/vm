@@ -43,10 +43,10 @@ impl Runtime {
             bail!("QMP socket exists without a pidfile; refusing to remove an unverified socket");
         }
 
-        if let Some(parent) = qmp_socket.parent() {
+        if let Some(parent) = qmp_socket.parent().filter(|path| !path.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
-        if let Some(parent) = pidfile.parent() {
+        if let Some(parent) = pidfile.parent().filter(|path| !path.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
 
@@ -89,8 +89,8 @@ impl Runtime {
         let expected_qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
         let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
         let is_qemu = args.iter().any(|arg| {
-            arg.starts_with(b"qemu-system-") ||
-            arg.windows(b"qemu-system-".len()).any(|window| window == b"qemu-system-")
+            arg.starts_with(b"qemu-system-")
+                || arg.windows(b"qemu-system-".len()).any(|window| window == b"qemu-system-")
         });
         let has_socket = args.iter().any(|arg| *arg == expected_qmp.as_bytes());
         if !is_qemu || !has_socket {
@@ -129,6 +129,9 @@ impl Runtime {
     }
 
     pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
+        if !matches!(command, "query-status" | "system_powerdown" | "quit") {
+            bail!("QMP command is not permitted by the runtime: {command}");
+        }
         let stream = UnixStream::connect(socket)
             .await
             .context("cannot connect to QMP socket")?;
