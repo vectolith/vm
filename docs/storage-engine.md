@@ -100,11 +100,18 @@ The journal transitions are deliberately narrow:
 Startup recovery can enumerate `reserved` and `creating` records through
 `list_incomplete_disk_allocations()`. It must inspect the recorded target
 before deciding whether to resume, adopt, or quarantine it; it must not blindly
-overwrite or delete an existing file. The journal API does not yet create
-overlays, verify target ownership, reconcile interrupted `qemu-img` calls,
-reserve aggregate host capacity, or enforce that a caller-selected path is
-beneath the daemon's private storage root. Those controls are required before
-connecting the journal to a provisioning worker.
+overwrite or delete an existing file.
+
+Journal mutations are bound to a live provisioning claim. Both
+`reserve_disk_allocation` and `transition_disk_allocation` require the
+operation ID and worker ID, and verify inside an immediate SQLite transaction
+that the operation is a running `provision_instance` operation for the same
+instance, is still owned by that worker, and has an unexpired lease. This
+prevents stale or unrelated workers from reserving or advancing an allocation.
+The journal still does not create overlays, enforce a daemon-private storage
+root, verify target ownership, reconcile interrupted `qemu-img` calls, or
+reserve aggregate host capacity. Those controls remain mandatory before
+provisioning is enabled.
 
 ## Existing image operations
 
