@@ -336,26 +336,45 @@ async fn main() -> Result<()> {
         }
         Commands::Reconcile { registry: registry_path } => {
             let registry = open_registry(registry_path)?;
+            // Reconciliation is deliberately observational: it never changes
+            // registry state or takes corrective/destructive action.
             for record in registry.list()? {
-                let id = record.config.vm.uuid;
-                match record.status {
-                    VmStatus::Starting if Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
-                        registry.transition(id, VmStatus::Running, None)?;
-                        println!("{}: starting -> running", record.config.vm.name);
+                let live = match Runtime::is_running(&record.pidfile, &record.qmp_socket) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        println!("{} ({}): PROCESS_IDENTITY_UNVERIFIED: {error}",
+                            record.config.vm.name, record.status.as_str());
+                        continue;
                     }
-                    VmStatus::Starting if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
-                        registry.transition(id, VmStatus::Failed, Some("QEMU process absent during reconciliation".into()))?;
-                        println!("{}: starting -> failed", record.config.vm.name);
+                };
+                println!("{}: registry={} process={}",
+                    record.config.vm.name, record.status.as_str(),
+                    if live { "live" } else { "absent" });
+                if !live {
+                    if matches!(record.status, VmStatus::Running | VmStatus::Starting | VmStatus::Stopping) {
+                        println!("  DRIFT: registry expects an active process, but no matching QEMU process was found");
                     }
-                    VmStatus::Running if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
-                        registry.transition(id, VmStatus::Failed, Some("QEMU process exited unexpectedly".into()))?;
-                        println!("{}: running -> failed", record.config.vm.name);
+                    continue;
+                }
+                match Runtime::qmp_command(&record.qmp_socket, "query-block").await {
+                    Ok(response) => {
+                        let blocks = response.get("return").cloned().unwrap_or(serde_json::Value::Null);
+                        println!("  QMP_BLOCK_INVENTORY: {}", serde_json::to_string(&blocks)?);
+                        let expected: Vec<_> = record.attached_disks.values().map(|disk| {
+                            serde_json::json!({
+                                "device_id": disk.device_id,
+                                "node_name": disk.node_name,
+                                "path": disk.path
+                            })
+                        }).collect();
+                        println!("  REGISTRY_ATTACHED_DISKS: {}", serde_json::to_string(&expected)?);
+                        if blocks.is_null() {
+                            println!("  DRIFT: QMP response did not contain a block inventory");
+                        } else {
+                            println!("  NOTE: compare QMP block inventory with registry inventory; query-block fields vary by QEMU version");
+                        }
                     }
-                    VmStatus::Stopping if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
-                        registry.transition(id, VmStatus::Stopped, None)?;
-                        println!("{}: stopping -> stopped", record.config.vm.name);
-                    }
-                    _ => {}
+                    Err(error) => println!("  QMP_UNAVAILABLE: {error}"),
                 }
             }
         }
