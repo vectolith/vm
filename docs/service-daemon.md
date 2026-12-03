@@ -35,8 +35,9 @@ recovery controller.
 
 The data directory itself must be an absolute directory owned by the daemon
 effective user with no group/other permissions; the daemon refuses an unsafe
-root. Registry and database overrides must be absolute direct children of that
-directory. The process also needs access to the QEMU processes and QMP sockets
+root. A non-blocking `flock` on `daemon.lock` enforces one daemon process per
+data directory, protecting the single-writer JSON runtime registry. Registry
+and database overrides must be absolute direct children of that directory. The process also needs access to the QEMU processes and QMP sockets
 represented in its registry. The daemon creates
 `disks/` and `runtime/` beneath the data directory as private mode-0700
 directories owned by its effective user. The managed disk and runtime root
