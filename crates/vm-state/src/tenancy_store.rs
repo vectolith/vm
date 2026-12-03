@@ -1098,6 +1098,15 @@ impl TenancyStore {
             && !valid_instance_transition(instance.state, InstanceState::Ready) {
             return Err(TenancyStoreError::InvalidInstanceTransition);
         }
+        let capacity_reserved: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM instance_capacity_reservations
+             WHERE instance_id = ?1 AND compute_active = 1 AND disk_active = 1)",
+            [instance.id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !capacity_reserved {
+            return Err(TenancyStoreError::Validation("active host capacity reservation is required before instance activation".into()));
+        }
         let existing: Option<String> = tx.query_row(
             "SELECT runtime_vm_id FROM runtime_bindings WHERE instance_id = ?1",
             [instance.id.to_string()],
