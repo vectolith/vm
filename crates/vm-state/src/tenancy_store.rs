@@ -555,6 +555,52 @@ impl TenancyStore {
         Ok(changed == 1)
     }
 
+    /// Release compute capacity only while the caller owns the live operation
+    /// lease for this instance. This prevents an expired worker from reclaiming
+    /// capacity after another worker has taken over recovery.
+    pub fn release_compute_capacity_claim(
+        &self, operation_id: OperationId, worker_id: &str, instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        self.release_capacity_claim(operation_id, worker_id, instance_id, true)
+    }
+
+    /// Release disk capacity only while the caller owns the live operation
+    /// lease for this instance and has independently verified the overlay gone.
+    pub fn release_disk_capacity_claim(
+        &self, operation_id: OperationId, worker_id: &str, instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        self.release_capacity_claim(operation_id, worker_id, instance_id, false)
+    }
+
+    fn release_capacity_claim(
+        &self, operation_id: OperationId, worker_id: &str, instance_id: InstanceId,
+        compute: bool,
+    ) -> Result<bool, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running' AND lease_owner = ?3
+             AND lease_expires_at_unix > ?4)",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now_unix()],
+            |row| row.get(0),
+        )?;
+        if !owned { return Err(TenancyStoreError::OperationClaimLost); }
+        let sql = if compute {
+            "UPDATE instance_capacity_reservations SET compute_active = 0
+             WHERE instance_id = ?1 AND compute_active = 1"
+        } else {
+            "UPDATE instance_capacity_reservations SET disk_active = 0
+             WHERE instance_id = ?1 AND disk_active = 1"
+        };
+        let changed = tx.execute(sql, [instance_id.to_string()])?;
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
     pub fn get_disk_allocation(&self, instance_id: InstanceId) -> Result<DiskAllocation, TenancyStoreError> {
         let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let document: Option<String> = conn.query_row(
