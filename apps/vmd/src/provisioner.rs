@@ -1,5 +1,5 @@
 use std::{
-    ffi::CString, fs::File, os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    ffi::CString, fs::File, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::FileTypeExt}},
     path::PathBuf, process::Command, sync::Arc, time::Duration,
 };
 use tokio::time::sleep;
@@ -25,8 +25,12 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
     if !kvm_metadata.file_type().is_char_device() {
         anyhow::bail!("/dev/kvm is not a character device");
     }
-    File::open("/dev/kvm")
+    let kvm = File::open("/dev/kvm")
         .map_err(|error| anyhow::anyhow!("daemon cannot open /dev/kvm: {error}"))?;
+    let kvm_api_version = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xAE00) };
+    if kvm_api_version != 12 {
+        anyhow::bail!("KVM API version is unavailable or unsupported: {kvm_api_version}");
+    }
 
     for binary in ["qemu-system-x86_64", "qemu-img"] {
         let output = Command::new(binary).arg("--version").output()
