@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -49,6 +49,10 @@ pub enum TenancyStoreError {
     ImageNotFound,
     #[error("managed image backing file failed digest verification")]
     ImageDigestMismatch,
+    #[error("disk allocation already exists for this instance")]
+    DiskAllocationExists,
+    #[error("invalid disk allocation state transition")]
+    InvalidDiskAllocationTransition,
 }
 
 
@@ -94,6 +98,28 @@ pub struct RuntimeBinding {
     /// Opaque runtime identifier; callers must not infer host paths or QEMU details.
     pub runtime_vm_id: String,
     pub created_at_unix: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskAllocationStatus {
+    Reserved,
+    Creating,
+    Allocated,
+    Failed,
+}
+
+/// Durable journal entry for one instance's writable guest disk.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct DiskAllocation {
+    pub instance_id: InstanceId,
+    pub image_reference: String,
+    pub backing_path: std::path::PathBuf,
+    pub overlay_path: std::path::PathBuf,
+    pub capacity_bytes: u64,
+    pub status: DiskAllocationStatus,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
 }
 
 /// Transactional SQLite persistence for service-level tenancy records.
@@ -319,6 +345,101 @@ impl TenancyStore {
     /// Register an immutable service-managed image. The reference is unique and
     /// cannot be overwritten; the backing file is canonicalized and SHA-256
     /// verified before its metadata is committed.
+    /// Reserve the service-selected overlay path before any filesystem mutation.
+    /// Callers must derive paths beneath a private service-owned directory; this
+    /// method rejects relative paths and persists one immutable allocation per instance.
+    pub fn reserve_disk_allocation(
+        &self,
+        instance_id: InstanceId,
+        image: &ManagedImage,
+        overlay_path: std::path::PathBuf,
+        capacity_bytes: u64,
+    ) -> Result<DiskAllocation, TenancyStoreError> {
+        if !overlay_path.is_absolute() || !image.backing_path.is_absolute()
+            || capacity_bytes < image.virtual_size_bytes || capacity_bytes == 0
+        {
+            return Err(TenancyStoreError::Validation("invalid disk allocation paths or capacity".into()));
+        }
+        let now = now_unix();
+        let allocation = DiskAllocation {
+            instance_id, image_reference: image.reference.clone(),
+            backing_path: image.backing_path.clone(), overlay_path,
+            capacity_bytes, status: DiskAllocationStatus::Reserved,
+            created_at_unix: now, updated_at_unix: now,
+        };
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let instance_document: Option<String> = tx.query_row(
+            "SELECT document FROM instances WHERE id = ?1",
+            [instance_id.to_string()], |row| row.get(0),
+        ).optional()?;
+        let instance: Instance = serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
+        if instance.spec.image_reference != image.reference {
+            return Err(TenancyStoreError::Validation("allocation image does not match instance request".into()));
+        }
+        tx.execute(
+            "INSERT INTO disk_allocations (instance_id, status, document) VALUES (?1, 'reserved', ?2)",
+            params![instance_id.to_string(), serde_json::to_string(&allocation)?],
+        ).map_err(|error| {
+            if matches!(error, rusqlite::Error::SqliteFailure(ref e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation) {
+                TenancyStoreError::DiskAllocationExists
+            } else { TenancyStoreError::Database(error) }
+        })?;
+        tx.commit()?;
+        Ok(allocation)
+    }
+
+    pub fn get_disk_allocation(&self, instance_id: InstanceId) -> Result<DiskAllocation, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn.query_row(
+            "SELECT document FROM disk_allocations WHERE instance_id = ?1",
+            [instance_id.to_string()], |row| row.get(0),
+        ).optional()?;
+        Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
+    }
+
+    /// Advance the durable overlay journal. Only the worker that owns the
+    /// provisioning operation should call this method.
+    pub fn transition_disk_allocation(
+        &self,
+        instance_id: InstanceId,
+        next: DiskAllocationStatus,
+    ) -> Result<DiskAllocation, TenancyStoreError> {
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let document: Option<String> = tx.query_row(
+            "SELECT document FROM disk_allocations WHERE instance_id = ?1",
+            [instance_id.to_string()], |row| row.get(0),
+        ).optional()?;
+        let mut allocation: DiskAllocation = serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        let valid = matches!(
+            (&allocation.status, &next),
+            (DiskAllocationStatus::Reserved, DiskAllocationStatus::Creating | DiskAllocationStatus::Failed)
+                | (DiskAllocationStatus::Creating, DiskAllocationStatus::Allocated | DiskAllocationStatus::Failed)
+        );
+        if !valid { return Err(TenancyStoreError::InvalidDiskAllocationTransition); }
+        allocation.status = next.clone();
+        allocation.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE disk_allocations SET status = ?2, document = ?3 WHERE instance_id = ?1",
+            params![instance_id.to_string(), serde_json::to_string(&next)?.to_lowercase(), serde_json::to_string(&allocation)?],
+        )?;
+        tx.commit()?;
+        Ok(allocation)
+    }
+
+    /// List reservations that require filesystem reconciliation after a crash.
+    pub fn list_incomplete_disk_allocations(&self) -> Result<Vec<DiskAllocation>, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT document FROM disk_allocations WHERE status IN ('reserved', 'creating') ORDER BY created_at_unix"
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut allocations = Vec::new();
+        for row in rows { allocations.push(serde_json::from_str(&row?)?); }
+        Ok(allocations)
+    }
+
     pub fn register_managed_image(&self, mut image: ManagedImage) -> Result<ManagedImage, TenancyStoreError> {
         image.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         if !image.backing_path.is_file() { return Err(TenancyStoreError::Validation("managed image backing path must be an existing regular file".into())); }
@@ -904,6 +1025,10 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
 
     if version < 7 {
         connection.execute_batch("CREATE TABLE image_catalog (reference TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), document TEXT NOT NULL); PRAGMA user_version = 7;")?;
+    }
+
+    if version < 8 {
+        connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); PRAGMA user_version = 8;")?;
     }
 
     Ok(())
