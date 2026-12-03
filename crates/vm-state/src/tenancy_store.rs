@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -53,6 +53,10 @@ pub enum TenancyStoreError {
     DiskAllocationExists,
     #[error("invalid disk allocation state transition")]
     InvalidDiskAllocationTransition,
+    #[error("requested resources exceed remaining host capacity")]
+    CapacityExceeded,
+    #[error("instance already has a different capacity reservation")]
+    CapacityReservationConflict,
 }
 
 
@@ -107,6 +111,25 @@ pub enum DiskAllocationStatus {
     Creating,
     Allocated,
     Failed,
+}
+
+/// Host capacity ceilings used for aggregate instance admission.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct HostCapacityLimits {
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub disk_bytes: u64,
+}
+
+/// Durable per-instance reservation against aggregate host capacity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CapacityReservation {
+    pub instance_id: InstanceId,
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub disk_bytes: u64,
+    pub compute_active: bool,
+    pub disk_active: bool,
 }
 
 /// Durable journal entry for one instance's writable guest disk.
@@ -407,6 +430,92 @@ impl TenancyStore {
         })?;
         tx.commit()?;
         Ok(allocation)
+    }
+
+    /// Atomically reserve aggregate CPU, memory, and virtual disk capacity.
+    /// Repeated calls for the same instance are idempotent only for identical
+    /// resource requests; reservations are shared across daemon processes.
+    pub fn reserve_instance_capacity(
+        &self,
+        instance_id: InstanceId,
+        vcpus: u32,
+        memory_mib: u64,
+        disk_bytes: u64,
+        limits: HostCapacityLimits,
+    ) -> Result<CapacityReservation, TenancyStoreError> {
+        if vcpus == 0 || memory_mib == 0 || disk_bytes == 0
+            || limits.vcpus == 0 || limits.memory_mib == 0 || limits.disk_bytes == 0
+            || memory_mib > i64::MAX as u64 || disk_bytes > i64::MAX as u64 {
+            return Err(TenancyStoreError::Validation("invalid host capacity reservation".into()));
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let instance_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1)",
+            [instance_id.to_string()], |row| row.get(0),
+        )?;
+        if !instance_exists { return Err(TenancyStoreError::NotFound); }
+
+        let existing: Option<(u32, u64, u64, bool, bool)> = tx.query_row(
+            "SELECT vcpus, memory_mib, disk_bytes, compute_active, disk_active
+             FROM instance_capacity_reservations WHERE instance_id = ?1",
+            [instance_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional()?;
+        if let Some((old_vcpus, old_memory, old_disk, compute_active, disk_active)) = existing {
+            if old_vcpus != vcpus || old_memory != memory_mib || old_disk != disk_bytes {
+                return Err(TenancyStoreError::CapacityReservationConflict);
+            }
+            tx.commit()?;
+            return Ok(CapacityReservation {
+                instance_id, vcpus, memory_mib, disk_bytes, compute_active, disk_active,
+            });
+        }
+
+        let (used_vcpus, used_memory, used_disk): (i64, i64, i64) = tx.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN compute_active = 1 THEN vcpus ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN compute_active = 1 THEN memory_mib ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN disk_active = 1 THEN disk_bytes ELSE 0 END), 0)
+             FROM instance_capacity_reservations",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if used_vcpus as u64 + vcpus as u64 > limits.vcpus as u64
+            || used_memory as u64 + memory_mib > limits.memory_mib
+            || used_disk as u64 + disk_bytes > limits.disk_bytes {
+            return Err(TenancyStoreError::CapacityExceeded);
+        }
+        tx.execute(
+            "INSERT INTO instance_capacity_reservations
+             (instance_id, vcpus, memory_mib, disk_bytes, compute_active, disk_active)
+             VALUES (?1, ?2, ?3, ?4, 1, 1)",
+            params![instance_id.to_string(), vcpus, memory_mib, disk_bytes],
+        )?;
+        tx.commit()?;
+        Ok(CapacityReservation {
+            instance_id, vcpus, memory_mib, disk_bytes,
+            compute_active: true, disk_active: true,
+        })
+    }
+
+    /// Release CPU and memory after a VM has been verified stopped. Disk
+    /// reservation remains until the corresponding overlay is safely deleted.
+    pub fn release_compute_capacity(&self, instance_id: InstanceId) -> Result<bool, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let changed = conn.execute(
+            "UPDATE instance_capacity_reservations SET compute_active = 0 WHERE instance_id = ?1 AND compute_active = 1",
+            [instance_id.to_string()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Release virtual disk capacity only after the managed overlay is removed.
+    pub fn release_disk_capacity(&self, instance_id: InstanceId) -> Result<bool, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let changed = conn.execute(
+            "UPDATE instance_capacity_reservations SET disk_active = 0 WHERE instance_id = ?1 AND disk_active = 1",
+            [instance_id.to_string()],
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn get_disk_allocation(&self, instance_id: InstanceId) -> Result<DiskAllocation, TenancyStoreError> {
@@ -1236,6 +1345,22 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
 
     if version < 8 {
         connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); CREATE UNIQUE INDEX disk_allocations_overlay_path_idx ON disk_allocations(json_extract(document, '$.overlay_path')); PRAGMA user_version = 8;")?;
+    }
+
+    if version < 9 {
+        connection.execute_batch(
+            "CREATE TABLE instance_capacity_reservations (
+                instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id),
+                vcpus INTEGER NOT NULL CHECK (vcpus > 0),
+                memory_mib INTEGER NOT NULL CHECK (memory_mib > 0),
+                disk_bytes INTEGER NOT NULL CHECK (disk_bytes > 0),
+                compute_active INTEGER NOT NULL CHECK (compute_active IN (0, 1)),
+                disk_active INTEGER NOT NULL CHECK (disk_active IN (0, 1))
+             );
+             CREATE INDEX capacity_compute_active_idx ON instance_capacity_reservations(compute_active);
+             CREATE INDEX capacity_disk_active_idx ON instance_capacity_reservations(disk_active);
+             PRAGMA user_version = 9;"
+        )?;
     }
 
     Ok(())
