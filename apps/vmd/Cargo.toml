@@ -1,0 +1,17 @@
+[package]
+name = "vmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vectolith-vmd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8.9", features = ["json", "tokio", "http1"] }
+serde.workspace = true
+tokio.workspace = true
+vm-runtime = { path = "../../crates/vm-runtime" }
+vm-state = { path = "../../crates/vm-state" }
