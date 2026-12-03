@@ -124,26 +124,30 @@ pub async fn run(
                         (None, Ok(true)) => false,
                         }
                     };
+                    let mut cgroup_cleanup_verified = false;
                     if runtime_stopped {
-                        let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
-                        if let Some(record) = runtime_record {
+                        if let Some(record) = runtime_record.as_ref() {
                             if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
-                                let _ = registry.transition(
+                                if let Err(registry_error) = registry.transition(
                                     claim.operation.instance_id.0, VmStatus::Failed, Some(error.to_string()),
-                                );
+                                ) {
+                                    eprintln!("VECTOLITH VM could not mark stopped runtime {} failed: {registry_error}", claim.operation.instance_id);
+                                }
                             }
                         }
-                    }
-                    if runtime_stopped {
                         if let Some(root) = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT").map(PathBuf::from) {
                             match InstanceCgroup::open_existing(&root, &claim.operation.instance_id.to_string()) {
                                 Ok(cgroup) => {
                                     match cgroup.remove() {
                                         Ok(()) => {
-                                            if let Err(error) = tenancy.remove_instance_cgroup_binding(
+                                            match tenancy.remove_instance_cgroup_binding(
                                                 claim.operation.id, &worker_id, claim.operation.instance_id,
                                             ) {
-                                                eprintln!("VECTOLITH VM could not clear cgroup binding {}: {error}", claim.operation.instance_id);
+                                                Ok(_) => cgroup_cleanup_verified = true,
+                                                Err(binding_error) => eprintln!(
+                                                    "VECTOLITH VM removed cgroup but could not clear its durable binding {}: {binding_error}",
+                                                    claim.operation.instance_id
+                                                ),
                                             }
                                         }
                                         Err(cleanup_error) => eprintln!(
@@ -154,10 +158,14 @@ pub async fn run(
                                 }
                                 Err(error) if error.downcast_ref::<std::io::Error>()
                                     .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {
-                                    if let Err(binding_error) = tenancy.remove_instance_cgroup_binding(
+                                    match tenancy.remove_instance_cgroup_binding(
                                         claim.operation.id, &worker_id, claim.operation.instance_id,
                                     ) {
-                                        eprintln!("VECTOLITH VM could not clear absent cgroup binding {}: {binding_error}", claim.operation.instance_id);
+                                        Ok(_) => cgroup_cleanup_verified = true,
+                                        Err(binding_error) => eprintln!(
+                                            "VECTOLITH VM found no cgroup but could not clear its durable binding {}: {binding_error}",
+                                            claim.operation.instance_id
+                                        ),
                                     }
                                 }
                                 Err(error) => eprintln!(
@@ -166,6 +174,9 @@ pub async fn run(
                                 ),
                             }
                         }
+                    }
+                    if runtime_stopped && cgroup_cleanup_verified {
+                        let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
                     }
                     let release_disk = match tenancy.get_disk_allocation(claim.operation.instance_id) {
                         Ok(allocation) => {
