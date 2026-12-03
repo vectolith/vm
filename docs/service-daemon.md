@@ -64,8 +64,8 @@ controller.
 ## Current boundary
 
 The daemon implements application API-key authentication, readiness-gated
-tenant-scoped instance creation, tenant-scoped instance/operation reads, and a
-background provisioning worker. The worker claims durable operations with an
+tenant-scoped instance creation, tenant-scoped instance listing and
+instance/operation reads, and a background provisioning worker. The worker claims durable operations with an
 exclusive lease, renews the lease while provisioning, resolves the managed
 image reference, reserves a tenant instance disk, creates or safely adopts a
 QCOW2 overlay only after backing-chain and capacity verification, starts QEMU
@@ -100,6 +100,7 @@ The endpoint rejects missing or invalid credentials, empty subject/idempotency v
 
 ## Tenant-scoped read endpoints
 
+- `GET /v1/tenants/{external_subject}/instances?limit=50` lists at most 100 instances belonging to the API key's application and resolved tenant, newest first.
 - `GET /v1/tenants/{external_subject}/instances/{instance_id}` returns an instance only when the API key's application owns the external subject and the instance belongs to that tenant.
 - `GET /v1/tenants/{external_subject}/operations/{operation_id}` applies the same application and tenant scope before returning the durable operation.
 
