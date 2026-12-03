@@ -22,6 +22,15 @@ enum Commands {
     InspectDisk { path: PathBuf },
     /// Run a read-only QCOW2 consistency check.
     CheckDisk { path: PathBuf },
+    /// Hot-attach a QCOW2 disk to a running VM as a VirtIO block device.
+    AttachDisk { qmp_socket: PathBuf, path: PathBuf, device_id: String },
+    /// Detach a VirtIO block device from a running VM.
+    DetachDisk {
+        qmp_socket: PathBuf,
+        device_id: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+    },
     /// Create an internal QCOW2 snapshot (VM must be stopped).
     SnapshotCreate {
         path: PathBuf,
@@ -188,6 +197,14 @@ async fn main() -> Result<()> {
             require_disk_stopped(&registry, &path)?;
             vm_storage::delete_snapshot(&path, &name)?;
             println!("Snapshot deleted: {name}");
+        }
+        Commands::AttachDisk { qmp_socket, path, device_id } => {
+            Runtime::attach_disk(&qmp_socket, &path, &device_id).await?;
+            println!("Disk attached as VirtIO device: {device_id}");
+        }
+        Commands::DetachDisk { qmp_socket, device_id, timeout_secs } => {
+            Runtime::detach_disk(&qmp_socket, &device_id, Duration::from_secs(timeout_secs)).await?;
+            println!("Disk detached: {device_id}");
         }
         Commands::Validate { config } => {
             let vm = load_config(&config)?;
