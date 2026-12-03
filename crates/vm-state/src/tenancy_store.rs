@@ -1610,7 +1610,8 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
     }
 
     if version < 11 {
-        let would_overflow: bool = connection.query_row(
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let would_overflow: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM instance_capacity_reservations
                 WHERE compute_active = 1 AND memory_mib > ?1
@@ -1623,14 +1624,14 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
                 "schema v11 memory overhead migration would overflow a stored capacity reservation".into()
             ));
         }
-        connection.execute_batch(
-            "BEGIN IMMEDIATE;
-             UPDATE instance_capacity_reservations
+        tx.execute(
+            "UPDATE instance_capacity_reservations
              SET memory_mib = memory_mib + 256
-             WHERE compute_active = 1;
-             PRAGMA user_version = 11;
-             COMMIT;"
+             WHERE compute_active = 1",
+            [],
         )?;
+        tx.pragma_update(None, "user_version", 11)?;
+        tx.commit()?;
     }
 
     Ok(())
