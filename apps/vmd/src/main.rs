@@ -167,9 +167,13 @@ async fn main() -> anyhow::Result<()> {
 
     let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
+    let preflight_error = provisioner::preflight(&data_dir).err();
+    if let Some(error) = &preflight_error {
+        eprintln!("VECTOLITH VM host preflight failed: {error:#}");
+    }
     let recovery = reconcile_before_ready(&registry, &tenancy).await?;
-    let unresolved = recovery.unresolved();
-    let is_ready = recovery.is_ready();
+    let unresolved = recovery.unresolved() + usize::from(preflight_error.is_some());
+    let is_ready = recovery.is_ready() && preflight_error.is_none();
 
     if is_ready {
         let worker_tenancy = tenancy.clone();
