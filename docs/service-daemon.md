@@ -9,7 +9,7 @@ The daemon performs these steps in order:
 
 1. Resolve the data directory and state-file paths.
 2. Open the legacy runtime registry and SQLite tenancy store.
-3. Preflight the KVM device, QEMU system binary, qemu-img binary, and private disk/runtime directories.
+3. Preflight the KVM device and API version, QEMU system binary, qemu-img binary, private disk/runtime directories, and host CPU/memory/disk capacity.
 4. Run `vm_runtime::startup::reconcile_before_ready`.
 5. Construct the authenticated tenant API.
 6. Start the provisioning worker only when host preflight and startup reconciliation are clear.
@@ -52,7 +52,7 @@ are deployed. Do not expose the daemon directly to an untrusted network.
 ## Health endpoints
 
 - `GET /health/live` returns HTTP 200 while the HTTP process is serving.
-- `GET /health/ready` returns HTTP 200 when startup reconciliation has no
+- `GET /health/ready` returns HTTP 200 when host preflight and startup reconciliation have no
   unresolved items.
 - `GET /health/ready` returns HTTP 503 when recovery is ambiguous. Its JSON
   response includes the unresolved recovery-item count.
@@ -82,12 +82,12 @@ This is the first executable provisioning path, not a production acceptance
 claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
 firmware, and uses durable aggregate CPU/memory/virtual-disk admission
 reservations derived from a startup host-capacity snapshot. Those reservations
-are not cgroup enforcement and are not yet cgroup/container-aware. The daemon
-does not yet implement guest-agent readiness, workload execution/isolation, or managed networking. The initial QEMU launch explicitly disables guest NICs until tenant network policy is implemented.
-deletion/cleanup, event delivery, credential issuance, dynamic readiness
-transitions, or public-network TLS/rate limiting. Image provenance/signature
-verification and complete same-UID filesystem race protection remain
-outstanding. End-to-end provisioning and crash-recovery tests on a real KVM host
+are not cgroup enforcement and are not yet cgroup/container-aware. The daemon does not yet implement guest-agent readiness, workload
+execution/isolation, managed networking, deletion/cleanup, event delivery,
+credential issuance, dynamic readiness transitions, or public-network
+TLS/rate limiting. The initial QEMU launch explicitly disables guest NICs.
+Image provenance/signature verification and complete same-UID filesystem race
+protection remain outstanding. End-to-end provisioning and crash-recovery tests on a real KVM host
 are still required before production deployment.
 
 
