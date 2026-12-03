@@ -58,7 +58,21 @@ impl InstanceCgroup {
         }
         let root = root.canonicalize().context("canonicalizing delegated cgroup root")?;
         let path = root.join(parsed.to_string());
-        fs::create_dir(&path).context("creating instance cgroup")?;
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let metadata = fs::symlink_metadata(&path)
+                    .context("inspecting existing instance cgroup")?;
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    bail!("existing instance cgroup path is not a real directory");
+                }
+                let tasks = read_control(&path, "cgroup.procs")?;
+                if !tasks.trim().is_empty() {
+                    bail!("existing instance cgroup still contains processes; refusing to reconfigure it");
+                }
+            }
+            Err(error) => return Err(error).context("creating instance cgroup"),
+        }
         let result = (|| -> Result<()> {
             write_control(&path, "memory.max", &limits.memory_max_bytes.to_string())?;
             write_control(
@@ -70,7 +84,6 @@ impl InstanceCgroup {
             Ok(())
         })();
         if let Err(error) = result {
-            let _ = fs::remove_dir(&path);
             return Err(error).context("configuring instance cgroup");
         }
         Ok(Self { path })
