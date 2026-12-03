@@ -320,8 +320,15 @@ async fn provision_one(
     tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
+    // QEMU itself consumes host memory in addition to guest RAM. Reserve
+    // and enforce a fixed 256 MiB per-instance overhead so the cgroup ceiling
+    // does not equal guest RAM and immediately OOM the emulator.
+    const QEMU_MEMORY_OVERHEAD_MIB: u64 = 256;
+    let host_memory_reservation_mib = instance.spec.resources.memory_mib
+        .checked_add(QEMU_MEMORY_OVERHEAD_MIB)
+        .ok_or_else(|| anyhow::anyhow!("guest memory plus QEMU overhead overflows host reservation"))?;
     tenancy.reserve_instance_capacity(
-        instance_id, instance.spec.resources.vcpus, instance.spec.resources.memory_mib,
+        instance_id, instance.spec.resources.vcpus, host_memory_reservation_mib,
         instance.spec.resources.disk_capacity_bytes, capacity,
     )?;
     let allocation = ensure_disk_allocation(
@@ -389,9 +396,9 @@ async fn provision_one(
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT is not configured"))?;
     let cgroup_root = validate_delegated_root(&cgroup_root)?;
-    let memory_max_bytes = instance.spec.resources.memory_mib
+    let memory_max_bytes = host_memory_reservation_mib
         .checked_mul(1024 * 1024)
-        .ok_or_else(|| anyhow::anyhow!("requested memory overflows cgroup byte limit"))?;
+        .ok_or_else(|| anyhow::anyhow!("guest memory plus QEMU overhead overflows cgroup byte limit"))?;
     let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
         .checked_mul(100_000)
         .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
