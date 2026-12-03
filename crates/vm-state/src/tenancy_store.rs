@@ -351,14 +351,16 @@ impl TenancyStore {
     pub fn reserve_disk_allocation(
         &self,
         instance_id: InstanceId,
-        image: &ManagedImage,
+        image_reference: &str,
         overlay_path: std::path::PathBuf,
         capacity_bytes: u64,
     ) -> Result<DiskAllocation, TenancyStoreError> {
-        if !overlay_path.is_absolute() || !image.backing_path.is_absolute()
-            || capacity_bytes < image.virtual_size_bytes || capacity_bytes == 0
-        {
-            return Err(TenancyStoreError::Validation("invalid disk allocation paths or capacity".into()));
+        if !overlay_path.is_absolute() || capacity_bytes == 0 {
+            return Err(TenancyStoreError::Validation("invalid disk allocation path or capacity".into()));
+        }
+        let image = self.resolve_managed_image(image_reference)?;
+        if capacity_bytes < image.virtual_size_bytes {
+            return Err(TenancyStoreError::Validation("disk capacity is smaller than the managed image".into()));
         }
         let now = now_unix();
         let allocation = DiskAllocation {
@@ -1148,7 +1150,7 @@ mod tests {
         };
         let image = store.register_managed_image(image).unwrap();
         let overlay = std::env::temp_dir().join(format!("vectolith-overlay-{}.qcow2", uuid::Uuid::new_v4()));
-        let reserved = store.reserve_disk_allocation(instance.id, &image, overlay.clone(), 10_000).unwrap();
+        let reserved = store.reserve_disk_allocation(instance.id, &image.reference, overlay.clone(), 10_000).unwrap();
         assert_eq!(reserved.status, DiskAllocationStatus::Reserved);
         assert_eq!(store.list_incomplete_disk_allocations().unwrap(), vec![reserved.clone()]);
         assert!(matches!(
