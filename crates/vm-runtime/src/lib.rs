@@ -128,123 +128,140 @@ impl Runtime {
         }
     }
 
-    pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
-        if !matches!(command, "query-status" | "system_powerdown" | "quit") {
-            bail!("QMP command is not permitted by the runtime: {command}");
-        }
-        let stream = UnixStream::connect(socket)
-            .await
-            .context("cannot connect to QMP socket")?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-
-        reader.read_line(&mut line).await.context("reading QMP greeting")?;
-        line.clear();
-        reader.get_mut()
-            .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
-            .await?;
-
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).await? == 0 {
-                bail!("QMP closed during capability negotiation");
-            }
-            let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() {
-                bail!("QMP negotiation error: {value}");
-            }
-            if value.get("return").is_some() {
-                break;
-            }
-        }
-
-        let request = serde_json::json!({"execute": command}).to_string() + "\n";
-        reader.get_mut().write_all(request.as_bytes()).await?;
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).await? == 0 {
-                bail!("QMP closed before command response");
-            }
-            let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() {
-                bail!("QMP command error: {value}");
-            }
-            if value.get("return").is_some() {
-                return Ok(value);
-            }
-        }
-    }
-
-
-    async fn qmp_execute(
-        socket: &Path,
-        command: &str,
-        arguments: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        if !matches!(command, "query-status" | "system_powerdown" | "quit" |
-            "blockdev-add" | "blockdev-del" | "device_add" | "device_del") {
-            bail!("QMP command is not permitted by the runtime: {command}");
-        }
+    async fn qmp_request(socket: &Path, request: serde_json::Value) -> Result<serde_json::Value> {
         let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
         reader.read_line(&mut line).await.context("reading QMP greeting")?;
-        line.clear();
-        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\"}\n").await?;
+        let greeting: serde_json::Value = serde_json::from_str(&line)?;
+        if greeting.get("QMP").is_none() { bail!("invalid QMP greeting"); }
+
+        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
         loop {
             line.clear();
             if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during capability negotiation"); }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() { bail!("QMP negotiation error: {value}"); }
-            if value.get("return").is_some() { break; }
+            if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") {
+                if value.get("error").is_some() { bail!("QMP capability negotiation failed: {value}"); }
+                break;
+            }
         }
-        let request = serde_json::json!({"execute": command, "arguments": arguments}).to_string() + "\n";
-        reader.get_mut().write_all(request.as_bytes()).await?;
+
+        let request_id = request.get("id").and_then(|v| v.as_str()).unwrap_or("vectolith-request").to_owned();
+        let mut request = request;
+        request["id"] = serde_json::Value::String(request_id.clone());
+        let payload = serde_json::to_vec(&request)?;
+        reader.get_mut().write_all(&payload).await?;
+        reader.get_mut().write_all(b"\n").await?;
         loop {
             line.clear();
             if reader.read_line(&mut line).await? == 0 { bail!("QMP closed before command response"); }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() { bail!("QMP command error: {value}"); }
-            if value.get("return").is_some() { return Ok(value); }
+            if value.get("id").and_then(|v| v.as_str()) != Some(&request_id) { continue; }
+            if value.get("error").is_some() { bail!("QMP command failed: {value}"); }
+            return Ok(value);
         }
     }
 
-    fn validate_device_id(value: &str) -> Result<()> {
-        if value.is_empty() || value.len() > 48 ||
-            !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
+        if !matches!(command, "query-status" | "system_powerdown" | "quit") {
+            bail!("QMP command is not permitted by the runtime: {command}");
+        }
+        Self::qmp_request(socket, serde_json::json!({"execute": command})).await
+    }
+
+    fn validate_device_id(id: &str) -> Result<()> {
+        if id.is_empty() || id.len() > 48
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             bail!("device ID must be 1-48 ASCII letters, digits, '-' or '_'");
         }
         Ok(())
     }
 
-    /// Attach an additional QCOW2 disk to a running VM using QMP.
+    /// Attach a QCOW2 disk to a running VM as a VirtIO block device.
     pub async fn attach_disk(socket: &Path, disk: &Path, device_id: &str) -> Result<()> {
         Self::validate_device_id(device_id)?;
-        if !disk.is_absolute() || !disk.is_file() { bail!("attached disk must be an existing absolute path"); }
-        let canonical = fs::canonicalize(disk)?;
-        let node = format!("node_{device_id}");
-        Self::qmp_execute(socket, "blockdev-add", serde_json::json!({
-            "node-name": node,
-            "driver": "qcow2",
-            "file": {"driver": "file", "filename": canonical}
-        })).await?;
-        if let Err(error) = Self::qmp_execute(socket, "device_add", serde_json::json!({
-            "driver": "virtio-blk-pci",
-            "drive": node,
-            "id": device_id
+        if !disk.is_absolute() { bail!("disk path must be absolute"); }
+        if !disk.is_file() { bail!("disk image does not exist: {}", disk.display()); }
+        let info = tokio::process::Command::new("qemu-img")
+            .arg("info").arg("--output=json").arg(disk).output().await
+            .context("executing qemu-img info")?;
+        if !info.status.success() { bail!("qemu-img info failed: {}", String::from_utf8_lossy(&info.stderr).trim()); }
+        let metadata: serde_json::Value = serde_json::from_slice(&info.stdout)?;
+        if metadata.get("format").and_then(|v| v.as_str()) != Some("qcow2") {
+            bail!("only QCOW2 disks can be hot-attached");
+        }
+
+        let node_name = format!("vectolith_{device_id}");
+        let filename = disk.to_str().context("disk path is not valid UTF-8")?;
+        Self::qmp_request(socket, serde_json::json!({
+            "execute": "blockdev-add",
+            "arguments": {
+                "node-name": node_name,
+                "driver": "qcow2",
+                "file": {"driver": "file", "filename": filename}
+            }
+        })).await.context("adding QCOW2 block node")?;
+
+        if let Err(error) = Self::qmp_request(socket, serde_json::json!({
+            "execute": "device_add",
+            "arguments": {
+                "driver": "virtio-blk-pci",
+                "drive": node_name,
+                "id": device_id
+            }
         })).await {
-            let _ = Self::qmp_execute(socket, "blockdev-del", serde_json::json!({"node-name": node})).await;
-            return Err(error);
+            let _ = Self::qmp_request(socket, serde_json::json!({
+                "execute": "blockdev-del",
+                "arguments": {"node-name": node_name}
+            })).await;
+            return Err(error).context("adding VirtIO block device");
         }
         Ok(())
     }
 
-    /// Request removal of an attached VirtIO disk. QEMU completes device
-    /// removal asynchronously; the caller must wait for DEVICE_DELETED before
-    /// considering the device fully detached.
-    pub async fn detach_disk(socket: &Path, device_id: &str) -> Result<()> {
+    /// Detach a VirtIO disk and wait until QEMU confirms device removal.
+    pub async fn detach_disk(socket: &Path, device_id: &str, timeout: Duration) -> Result<()> {
         Self::validate_device_id(device_id)?;
-        Self::qmp_execute(socket, "device_del", serde_json::json!({"id": device_id})).await?;
+        Self::qmp_request(socket, serde_json::json!({
+            "execute": "device_del",
+            "arguments": {"id": device_id}
+        })).await.context("requesting VirtIO device removal")?;
+
+        let deadline = Instant::now() + timeout;
+        let mut confirmed = false;
+        while Instant::now() < deadline {
+            let stream = UnixStream::connect(socket).await.context("connecting to QMP while awaiting device removal")?;
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await?;
+            reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during detach confirmation"); }
+                let value: serde_json::Value = serde_json::from_str(&line)?;
+                if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") { break; }
+            }
+            line.clear();
+            if tokio::time::timeout(Duration::from_millis(500), reader.read_line(&mut line)).await.is_ok() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if value.get("event").and_then(|v| v.as_str()) == Some("DEVICE_DELETED")
+                        && value.pointer("/data/device").and_then(|v| v.as_str()) == Some(device_id) {
+                        confirmed = true;
+                        break;
+                    }
+                }
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        if !confirmed { bail!("timed out waiting for QEMU DEVICE_DELETED event for {device_id}"); }
+
+        let node_name = format!("vectolith_{device_id}");
+        Self::qmp_request(socket, serde_json::json!({
+            "execute": "blockdev-del",
+            "arguments": {"node-name": node_name}
+        })).await.context("removing detached block node")?;
         Ok(())
     }
 
