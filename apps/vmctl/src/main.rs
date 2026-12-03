@@ -162,7 +162,9 @@ async fn main() -> Result<()> {
             vm_storage::check(&path)?;
             println!("QCOW2 consistency check passed: {}", path.display());
         }
-        Commands::SnapshotCreate { path, name } => {
+        Commands::SnapshotCreate { path, name, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            require_disk_stopped(&registry, &path)?;
             vm_storage::create_snapshot(&path, &name)?;
             println!("Snapshot created: {name}");
         }
@@ -171,11 +173,15 @@ async fn main() -> Result<()> {
                 println!("{}\t{}\t{}\t{}", snapshot.id, snapshot.name, snapshot.date, snapshot.vm_clock);
             }
         }
-        Commands::SnapshotRestore { path, name } => {
+        Commands::SnapshotRestore { path, name, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            require_disk_stopped(&registry, &path)?;
             vm_storage::restore_snapshot(&path, &name)?;
             println!("Snapshot restored: {name}");
         }
-        Commands::SnapshotDelete { path, name } => {
+        Commands::SnapshotDelete { path, name, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            require_disk_stopped(&registry, &path)?;
             vm_storage::delete_snapshot(&path, &name)?;
             println!("Snapshot deleted: {name}");
         }
