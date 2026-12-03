@@ -16,3 +16,4 @@ toml.workspace = true
 vm-core = { path = "../../crates/vm-core" }
 vm-runtime = { path = "../../crates/vm-runtime" }
 vm-state = { path = "../../crates/vm-state" }
+vm-storage = { path = "../../crates/vm-storage" }
