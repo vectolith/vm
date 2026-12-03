@@ -79,8 +79,10 @@ an ambiguous or mismatched target is not overwritten or deleted.
 
 This is the first executable provisioning path, not a production acceptance
 claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
-firmware, has no aggregate CPU/memory/disk quota reservation, and does not yet
-implement guest-agent readiness, workload execution/isolation, network policy,
+firmware, and uses durable aggregate CPU/memory/virtual-disk admission
+reservations derived from a startup host-capacity snapshot. Those reservations
+are not cgroup enforcement and are not yet cgroup/container-aware. The daemon
+does not yet implement guest-agent readiness, workload execution/isolation, network policy,
 deletion/cleanup, event delivery, credential issuance, dynamic readiness
 transitions, or public-network TLS/rate limiting. Image provenance/signature
 verification and complete same-UID filesystem race protection remain
