@@ -228,8 +228,7 @@ async fn provision_one(
             if !matches!(guest_status, Some("running" | "paused")) {
                 anyhow::bail!("existing QEMU process is not in a verified running state: {status}");
             }
-            tenancy.bind_runtime(application_id, tenant_id, instance_id, &instance_id.to_string())?;
-            tenancy.complete_operation_claim(operation_id, worker_id, InstanceState::Ready, None)?;
+            tenancy.complete_provisioning_claim(operation_id, worker_id, &instance_id.to_string())?;
             return Ok(());
         }
         Ok(record) if matches!(record.status, VmStatus::Failed | VmStatus::Stopped | VmStatus::Defined) => {
@@ -251,12 +250,9 @@ async fn provision_one(
     }
 
     registry.transition(instance_id.0, VmStatus::Running, None)?;
-    if let Err(error) = tenancy.bind_runtime(application_id, tenant_id, instance_id, &instance_id.to_string()) {
-        let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
-        let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
-        return Err(error.into());
-    }
-    if let Err(error) = tenancy.complete_operation_claim(operation_id, worker_id, InstanceState::Ready, None) {
+    if let Err(error) = tenancy.complete_provisioning_claim(
+        operation_id, worker_id, &instance_id.to_string(),
+    ) {
         let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
         let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
         return Err(error.into());
