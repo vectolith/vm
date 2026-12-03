@@ -37,6 +37,8 @@ pub enum TenancyStoreError {
     RuntimeAlreadyBound,
     #[error("instance already has a different runtime VM binding")]
     RuntimeBindingConflict,
+    #[error("instance already has a different cgroup binding")]
+    CgroupBindingConflict,
     #[error("application credential is invalid or revoked")]
     InvalidCredential,
     #[error("application is disabled")]
@@ -1326,6 +1328,9 @@ impl TenancyStore {
         }
         let root_path = root_path.canonicalize()
             .map_err(|error| TenancyStoreError::Validation(format!("invalid cgroup root: {error}")))?;
+        let root_path_text = root_path.to_str().ok_or_else(||
+            TenancyStoreError::Validation("cgroup root path must be valid UTF-8".into())
+        )?.to_owned();
         let relative_path = instance_id.to_string();
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1353,7 +1358,7 @@ impl TenancyStore {
                 || existing.cpu_quota_micros != binding.cpu_quota_micros
                 || existing.cpu_period_micros != binding.cpu_period_micros
                 || existing.pids_max != binding.pids_max {
-                return Err(TenancyStoreError::RuntimeBindingConflict);
+                return Err(TenancyStoreError::CgroupBindingConflict);
             }
             tx.commit()?;
             return Ok(existing);
@@ -1361,7 +1366,7 @@ impl TenancyStore {
         tx.execute(
             "INSERT INTO instance_cgroup_bindings (instance_id, root_path, relative_path, document)
              VALUES (?1, ?2, ?3, ?4)",
-            params![instance_id.to_string(), binding.root_path.to_string_lossy(),
+            params![instance_id.to_string(), root_path_text,
                 binding.relative_path, serde_json::to_string(&binding)?],
         )?;
         tx.commit()?;
@@ -2029,7 +2034,7 @@ mod tests {
         assert!(matches!(
             store.bind_instance_cgroup(claim.operation.id, "cgroup-worker", instance.id, root.clone(),
                 4 * 1024 * 1024, 200_000, 100_000, 128),
-            Err(TenancyStoreError::RuntimeBindingConflict)
+            Err(TenancyStoreError::CgroupBindingConflict)
         ));
         std::fs::remove_dir(root).unwrap();
     }
