@@ -11,6 +11,8 @@ const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
+    #[error("image file I/O error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("serialization error: {0}")]
