@@ -724,6 +724,34 @@ impl TenancyStore {
     }
 
 
+    /// List instances belonging to exactly one application/tenant pair.
+    /// Results are bounded to keep tenant API responses predictable.
+    pub fn list_instances(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        limit: u32,
+    ) -> Result<Vec<Instance>, TenancyStoreError> {
+        if !(1..=100).contains(&limit) {
+            return Err(TenancyStoreError::Validation("instance list limit must be between 1 and 100".into()));
+        }
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT document FROM instances
+             WHERE application_id = ?1 AND tenant_id = ?2
+             ORDER BY rowid DESC LIMIT ?3"
+        )?;
+        let rows = statement.query_map(
+            params![application_id.to_string(), tenant_id.to_string(), limit],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut instances = Vec::new();
+        for row in rows {
+            instances.push(serde_json::from_str(&row?)?);
+        }
+        Ok(instances)
+    }
+
     pub fn get_operation(
         &self,
         application_id: ApplicationId,
@@ -1647,6 +1675,30 @@ mod tests {
         assert!(second_reservation.compute_active);
         assert!(store.release_disk_capacity(first.id).unwrap());
         assert!(!store.release_disk_capacity(first.id).unwrap());
+    }
+
+    #[test]
+    fn lists_instances_with_tenant_isolation_and_bounded_limit() {
+        let (store, app, tenant) = setup();
+        let first = store.create_instance(app.id, tenant.id, "list-1", spec()).unwrap();
+        let second = store.create_instance(app.id, tenant.id, "list-2", spec()).unwrap();
+        let other_tenant = Tenant {
+            id: TenantId::new(),
+            application_id: app.id,
+            external_subject: "account-2".into(),
+            enabled: true,
+        };
+        store.register_tenant(other_tenant.clone()).unwrap();
+        store.create_instance(app.id, other_tenant.id, "other-1", spec()).unwrap();
+
+        let listed = store.list_instances(app.id, tenant.id, 100).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|instance| instance.ownership.tenant_id == tenant.id));
+        assert_eq!(listed[0].id, second.id);
+        assert_eq!(listed[1].id, first.id);
+        assert_eq!(store.list_instances(app.id, tenant.id, 1).unwrap().len(), 1);
+        assert!(store.list_instances(app.id, tenant.id, 0).is_err());
+        assert!(store.list_instances(app.id, tenant.id, 101).is_err());
     }
 
     #[test]
