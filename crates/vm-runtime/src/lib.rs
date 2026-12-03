@@ -31,8 +31,16 @@ impl Runtime {
         if !config.storage.disk.is_file() {
             bail!("virtual disk does not exist: {}", config.storage.disk.display());
         }
-        if qmp_socket.exists() || pidfile.exists() {
-            bail!("runtime artifacts already exist; inspect the VM before retrying");
+        if pidfile.exists() {
+            if Self::is_running(pidfile, qmp_socket)? {
+                bail!("a matching QEMU process is already running");
+            }
+            fs::remove_file(pidfile).context("removing stale QEMU pidfile")?;
+            if qmp_socket.exists() {
+                fs::remove_file(qmp_socket).context("removing stale QMP socket")?;
+            }
+        } else if qmp_socket.exists() {
+            bail!("QMP socket exists without a pidfile; refusing to remove an unverified socket");
         }
 
         if let Some(parent) = qmp_socket.parent() {
