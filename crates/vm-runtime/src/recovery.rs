@@ -73,7 +73,7 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 
     if !running {
         let (next, action) = match previous_status {
-            VmStatus::Starting | VmStatus::Running | VmStatus::Failed =>
+            VmStatus::Starting | VmStatus::Running =>
                 (Some(VmStatus::Failed), RecoveryAction::MarkedFailed),
             VmStatus::Stopping => (Some(VmStatus::Stopped), RecoveryAction::MarkedStopped),
             _ => (None, RecoveryAction::AlreadyHealthy),
