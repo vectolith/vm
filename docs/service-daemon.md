@@ -82,7 +82,7 @@ claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
 firmware, and uses durable aggregate CPU/memory/virtual-disk admission
 reservations derived from a startup host-capacity snapshot. Those reservations
 are not cgroup enforcement and are not yet cgroup/container-aware. The daemon
-does not yet implement guest-agent readiness, workload execution/isolation, network policy,
+does not yet implement guest-agent readiness, workload execution/isolation, or managed networking. The initial QEMU launch explicitly disables guest NICs until tenant network policy is implemented.
 deletion/cleanup, event delivery, credential issuance, dynamic readiness
 transitions, or public-network TLS/rate limiting. Image provenance/signature
 verification and complete same-UID filesystem race protection remain
