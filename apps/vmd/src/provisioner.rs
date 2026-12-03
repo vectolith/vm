@@ -36,7 +36,7 @@ pub async fn run(
     loop {
         match tenancy.claim_next_operation(&worker_id, LEASE_SECONDS) {
             Ok(Some(claim)) => {
-                if let Err(error) = provision_one(
+                if let Err(error) = provision_with_heartbeat(
                     &tenancy, &registry, &disk_root, &runtime_root,
                     &worker_id, claim.operation.id, claim.operation.application_id,
                     claim.operation.tenant_id, claim.operation.instance_id,
@@ -52,6 +52,33 @@ pub async fn run(
             Err(error) => {
                 eprintln!("VECTOLITH VM provisioner claim failed: {error}");
                 sleep(WORKER_POLL).await;
+            }
+        }
+    }
+}
+
+async fn provision_with_heartbeat(
+    tenancy: &TenancyStore,
+    registry: &Registry,
+    disk_root: &ManagedDiskRoot,
+    runtime_root: &std::path::Path,
+    worker_id: &str,
+    operation_id: vm_core::OperationId,
+    application_id: vm_core::ApplicationId,
+    tenant_id: vm_core::TenantId,
+    instance_id: vm_core::InstanceId,
+) -> anyhow::Result<()> {
+    let work = provision_one(
+        tenancy, registry, disk_root, runtime_root, worker_id,
+        operation_id, application_id, tenant_id, instance_id,
+    );
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = sleep(Duration::from_secs(20)) => {
+                tenancy.renew_operation_claim(operation_id, worker_id, LEASE_SECONDS)
+                    .map_err(|error| anyhow::anyhow!("provisioning lease renewal failed: {error}"))?;
             }
         }
     }
