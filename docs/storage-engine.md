@@ -78,6 +78,31 @@ allocation, quota reservation, and recovery of interrupted overlay creation
 remain separate requirements; an overlay alone does not make an instance
 bootable or safe to expose to a tenant.
 
+## Durable per-instance disk allocation journal
+
+The tenancy database now stores one disk-allocation record per logical
+instance (schema version 8). A reservation captures the selected image
+reference, canonical backing path, service-selected absolute overlay path,
+guest-visible capacity, timestamps, and lifecycle state. The unique instance
+key prevents duplicate allocation, and a unique overlay-path index prevents
+two instances from claiming the same target.
+
+The journal transitions are deliberately narrow:
+- `reserved`: metadata is committed before filesystem mutation.
+- `creating`: the overlay worker has begun the external disk operation.
+- `allocated`: overlay creation and post-creation inspection have completed.
+- `failed`: the allocation attempt failed and requires operator or recovery
+  handling.
+
+Startup recovery can enumerate `reserved` and `creating` records through
+`list_incomplete_disk_allocations()`. It must inspect the recorded target
+before deciding whether to resume, adopt, or quarantine it; it must not blindly
+overwrite or delete an existing file. The journal API does not yet create
+overlays, verify target ownership, reconcile interrupted `qemu-img` calls,
+reserve aggregate host capacity, or enforce that a caller-selected path is
+beneath the daemon's private storage root. Those controls are required before
+connecting the journal to a provisioning worker.
+
 ## Existing image operations
 
 The storage layer also creates and inspects QCOW2 images, reports virtual and
