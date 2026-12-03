@@ -131,7 +131,7 @@ async fn provision_with_heartbeat(
     }
 }
 
-fn ensure_disk_allocation(
+async fn ensure_disk_allocation(
     tenancy: &TenancyStore,
     disk_root: &ManagedDiskRoot,
     operation_id: vm_core::OperationId,
@@ -174,7 +174,12 @@ fn ensure_disk_allocation(
             if !target_exists {
                 anyhow::bail!("allocated disk overlay is missing; refusing to recreate it automatically");
             }
-            verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
+            let overlay = allocation.overlay_path.clone();
+            let backing = expected_backing.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_qcow2_overlay(&overlay, &backing, capacity_bytes)?;
+                Ok::<(), anyhow::Error>(())
+            }).await??;
         }
         DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating => {
             if allocation.status == DiskAllocationStatus::Reserved {
@@ -182,15 +187,18 @@ fn ensure_disk_allocation(
                     operation_id, worker_id, instance_id, DiskAllocationStatus::Creating,
                 )?;
             }
-            if target_exists {
-                // Adopt only after exact backing-chain and virtual-capacity verification.
-                verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
-            } else {
-                create_qcow2_overlay_with_capacity(
-                    &expected_backing, &allocation.overlay_path, capacity_bytes,
-                )?;
-                verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
-            }
+            let overlay = allocation.overlay_path.clone();
+            let backing = expected_backing.clone();
+            tokio::task::spawn_blocking(move || {
+                if target_exists {
+                    // Adopt only after exact backing-chain and virtual-capacity verification.
+                    verify_qcow2_overlay(&overlay, &backing, capacity_bytes)?;
+                } else {
+                    create_qcow2_overlay_with_capacity(&backing, &overlay, capacity_bytes)?;
+                    verify_qcow2_overlay(&overlay, &backing, capacity_bytes)?;
+                }
+                Ok::<(), anyhow::Error>(())
+            }).await??;
             allocation = tenancy.transition_disk_allocation(
                 operation_id, worker_id, instance_id, DiskAllocationStatus::Allocated,
             )?;
@@ -216,7 +224,7 @@ async fn provision_one(
     let allocation = ensure_disk_allocation(
         tenancy, disk_root, operation_id, worker_id, instance_id,
         &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
-    )?;
+    ).await?;
     if instance.state == InstanceState::Provisioning {
         tenancy.transition_instance_claim(
             operation_id, worker_id, InstanceState::Starting,
@@ -276,7 +284,12 @@ async fn provision_one(
     }
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
 
-    Runtime::default().start(&config, &qmp_socket, &pidfile)?;
+    let start_config = config.clone();
+    let start_qmp = qmp_socket.clone();
+    let start_pid = pidfile.clone();
+    tokio::task::spawn_blocking(move || {
+        Runtime::default().start(&start_config, &start_qmp, &start_pid)
+    }).await??;
     Runtime::wait_for_socket(&qmp_socket, 100).await?;
     let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
     let guest_status = status.pointer("/return/status").and_then(serde_json::Value::as_str);
