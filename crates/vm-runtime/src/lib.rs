@@ -164,7 +164,7 @@ impl Runtime {
     }
 
     pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
-        if !matches!(command, "query-status" | "system_powerdown" | "quit") {
+        if !matches!(command, "query-status" | "query-block" | "system_powerdown" | "quit") {
             bail!("QMP command is not permitted by the runtime: {command}");
         }
         Self::qmp_request(socket, serde_json::json!({"execute": command})).await
