@@ -1742,6 +1742,8 @@ mod tests {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "atomic-runtime-completion", spec()).unwrap();
         let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        store.reserve_instance_capacity(instance.id, 2, 2048, 10_000,
+            HostCapacityLimits { vcpus: 4, memory_mib: 4096, disk_bytes: 20_000 }).unwrap();
         store.transition_instance_claim(claim.operation.id, "worker-a", InstanceState::Starting).unwrap();
         let ready = store.complete_provisioning_claim(
             claim.operation.id, "worker-a", "runtime-atomic-001",
@@ -1758,6 +1760,8 @@ mod tests {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "expired-runtime-completion", spec()).unwrap();
         let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        store.reserve_instance_capacity(instance.id, 2, 2048, 10_000,
+            HostCapacityLimits { vcpus: 4, memory_mib: 4096, disk_bytes: 20_000 }).unwrap();
         store.transition_instance_claim(claim.operation.id, "worker-a", InstanceState::Starting).unwrap();
         {
             let conn = store.connection.lock().unwrap();
