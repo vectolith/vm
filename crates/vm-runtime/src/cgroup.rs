@@ -89,6 +89,24 @@ impl InstanceCgroup {
         Ok(Self { path })
     }
 
+    /// Open an existing instance cgroup without changing its controls.
+    /// The UUID and real-directory checks prevent path traversal and symlink use.
+    pub fn open_existing(root: &Path, instance_id: &str) -> Result<Self> {
+        let parsed = uuid::Uuid::parse_str(instance_id)
+            .context("instance cgroup ID must be a UUID")?;
+        if parsed.to_string() != instance_id.to_ascii_lowercase() {
+            bail!("instance cgroup ID must use canonical UUID form");
+        }
+        let root = root.canonicalize().context("canonicalizing delegated cgroup root")?;
+        let path = root.join(parsed.to_string());
+        let metadata = fs::symlink_metadata(&path)
+            .context("inspecting instance cgroup")?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            bail!("instance cgroup path is not a real directory");
+        }
+        Ok(Self { path })
+    }
+
     /// Move a verified QEMU process into this cgroup. The caller must ensure
     /// that the PID belongs to the expected QEMU instance.
     pub fn attach_pid(&self, pid: u32) -> Result<()> {
