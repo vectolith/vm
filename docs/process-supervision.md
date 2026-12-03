@@ -73,7 +73,27 @@ decision. Ambiguous process identity, unavailable QMP state, missing or invalid
 runtime bindings, and failed logical-state transitions keep readiness blocked.
 The routine does not start or terminate guests.
 
-This is a startup integration boundary, not a running HTTP service or a
-readiness endpoint by itself. The eventual daemon must call it before binding
-or advertising its ready state, retain the report for diagnostics, and expose
-a health/readiness contract that returns not-ready while recovery is blocked.
+The `vmd` daemon now calls this before enabling its provisioning worker
+and exposes the result through `GET /health/ready`. Host preflight additionally
+requires an accessible `/dev/kvm`, the QEMU system binary, `qemu-img`, and
+private daemon-owned state, disk, and runtime directories.
+
+## Provisioning execution
+
+The daemon worker claims accepted operations through SQLite leases, renews the
+lease while work is in progress, and binds the runtime VM to the tenant-owned
+logical instance in the same transaction that marks the operation successful.
+It creates a per-instance overlay beneath the private disk root and validates
+the QCOW2 backing chain and virtual capacity before QEMU launch.
+
+On restart, an expired operation can be reclaimed. A `reserved` or `creating`
+disk journal entry is reconciled conservatively: an absent target can be
+created; an existing target is adopted only after exact backing-chain and
+capacity checks; a symlink, non-regular file, mismatch, or unreadable image is
+not overwritten or removed. An `allocated` entry with a missing target is
+treated as a hard inconsistency rather than silently recreated.
+
+The runtime process identity still relies on pidfile plus `/proc/<pid>/cmdline`
+and QMP socket matching. Process start-time/executable/UID identity, cgroups,
+resource limits, guest-agent readiness, and crash testing on a real KVM host
+remain required before production acceptance.
