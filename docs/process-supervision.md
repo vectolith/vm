@@ -124,3 +124,7 @@ are retained for operator/recovery handling rather than recursively deleted. The
 identity still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket
 matching. Guest-agent readiness and crash testing on a real KVM host remain
 required before production acceptance.
+
+### Durable cgroup identity (schema v10)
+
+The tenancy database records an immutable cgroup binding for each provisioned instance before QEMU launch. The record contains the canonical delegated cgroup root, the canonical instance UUID as its relative cgroup name, and the memory, CPU quota/period, and PID ceilings applied to that group. Binding writes require the active provisioning-operation lease; a retry may reuse an identical binding but cannot silently change its root or limits. This is durable identity metadata, not proof that the kernel still has the group or that a process remains attached. Startup reconciliation must verify the live cgroup directory, control values, and QEMU process membership before the service can claim the instance is healthy. Legacy instances without a binding are unmanaged from the cgroup perspective and must not be represented as resource-isolated.
