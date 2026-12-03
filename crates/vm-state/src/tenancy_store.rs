@@ -1610,7 +1610,7 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
     }
 
     if version < 11 {
-        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = connection.unchecked_transaction()?;
         let would_overflow: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM instance_capacity_reservations
