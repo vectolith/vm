@@ -1884,6 +1884,27 @@ mod tests {
     }
 
     #[test]
+    fn operation_worker_does_not_claim_unimplemented_operation_kinds() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "unsupported-operation", spec()).unwrap();
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "UPDATE operations SET kind = 'delete_instance' WHERE instance_id = ?1",
+                [instance.id.to_string()],
+            ).unwrap();
+        }
+        assert!(store.claim_next_operation("worker-a", 60).unwrap().is_none());
+        let conn = store.connection.lock().unwrap();
+        let status: String = conn.query_row(
+            "SELECT status FROM operations WHERE instance_id = ?1",
+            [instance.id.to_string()],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(status, "accepted");
+    }
+
+    #[test]
     fn operation_claims_are_exclusive_and_expired_leases_can_be_reclaimed() {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "claim-1", spec()).unwrap();
