@@ -1,5 +1,5 @@
 pub mod tenancy_store;
-pub use tenancy_store::{OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
+pub use tenancy_store::{OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
 
 use serde::{Deserialize, Serialize};
 use std::{
