@@ -1,24 +1,46 @@
 use anyhow::{bail, Context, Result};
-use std::{path::Path, process::Command};
-use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, net::UnixStream, time::{sleep, Duration}};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    time::{sleep, Duration, Instant},
+};
 use vm_core::VmConfig;
 
 #[derive(Debug, Clone)]
-pub struct Runtime { qemu_binary: String }
+pub struct Runtime {
+    qemu_binary: String,
+}
 
 impl Default for Runtime {
-    fn default() -> Self { Self { qemu_binary: "qemu-system-x86_64".into() } }
+    fn default() -> Self {
+        Self { qemu_binary: "qemu-system-x86_64".into() }
+    }
 }
 
 impl Runtime {
     pub fn start(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<()> {
         config.validate_for_initial_backend()?;
-        if !Path::new("/dev/kvm").exists() { bail!("KVM unavailable: /dev/kvm does not exist"); }
-        if !config.storage.disk.is_file() { bail!("virtual disk does not exist: {}", config.storage.disk.display()); }
-        if qmp_socket.exists() || pidfile.exists() { bail!("runtime artifacts already exist; inspect before retrying"); }
+        if !Path::new("/dev/kvm").exists() {
+            bail!("KVM unavailable: /dev/kvm does not exist");
+        }
+        if !config.storage.disk.is_file() {
+            bail!("virtual disk does not exist: {}", config.storage.disk.display());
+        }
+        if qmp_socket.exists() || pidfile.exists() {
+            bail!("runtime artifacts already exist; inspect the VM before retrying");
+        }
 
-        if let Some(parent) = qmp_socket.parent() { std::fs::create_dir_all(parent)?; }
-        if let Some(parent) = pidfile.parent() { std::fs::create_dir_all(parent)?; }
+        if let Some(parent) = qmp_socket.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if let Some(parent) = pidfile.parent() {
+            fs::create_dir_all(parent)?;
+        }
 
         let drive = format!("file={},format=qcow2,if=virtio", config.storage.disk.display());
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
@@ -29,46 +51,144 @@ impl Runtime {
             .arg("-smp").arg(config.hardware.cpus.to_string())
             .arg("-m").arg(config.hardware.memory_mb.to_string())
             .arg("-drive").arg(drive)
-            .arg("-qmp").arg(qmp)
+            .arg("-qmp").arg(&qmp)
             .arg("-daemonize")
             .arg("-pidfile").arg(pidfile)
-            .status().context("failed to execute QEMU")?;
-        if !status.success() { bail!("QEMU exited unsuccessfully"); }
+            .status()
+            .context("failed to execute QEMU")?;
+
+        if !status.success() {
+            bail!("QEMU exited unsuccessfully");
+        }
         Ok(())
     }
 
+    /// Returns true only when the PID file points to a live process whose
+    /// command line contains this VM's exact QMP socket argument.
+    pub fn is_running(pidfile: &Path, qmp_socket: &Path) -> Result<bool> {
+        let pid_text = match fs::read_to_string(pidfile) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).context("reading QEMU pidfile"),
+        };
+        let pid: u32 = pid_text.trim().parse().context("invalid PID in QEMU pidfile")?;
+        let cmdline_path = format!("/proc/{pid}/cmdline");
+        let cmdline = match fs::read(&cmdline_path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).context("reading QEMU process command line"),
+        };
+        let expected_qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
+        let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
+        let is_qemu = args.iter().any(|arg| {
+            arg.starts_with(b"qemu-system-") ||
+            arg.windows(b"qemu-system-".len()).any(|window| window == b"qemu-system-")
+        });
+        let has_socket = args.iter().any(|arg| *arg == expected_qmp.as_bytes());
+        if !is_qemu || !has_socket {
+            bail!("PID file does not identify the expected QEMU process for {}", qmp_socket.display());
+        }
+        Ok(true)
+    }
+
+    pub async fn wait_for_socket(socket: &Path, attempts: usize) -> Result<()> {
+        for _ in 0..attempts {
+            if socket.exists() {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        bail!("QMP socket did not become available")
+    }
+
+    pub async fn wait_for_exit(
+        pidfile: &Path,
+        qmp_socket: &Path,
+        timeout: Duration,
+    ) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !Self::is_running(pidfile, qmp_socket)? {
+                let _ = fs::remove_file(pidfile);
+                let _ = fs::remove_file(qmp_socket);
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!("QEMU is still running after {} seconds", timeout.as_secs());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
-        let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
+        let stream = UnixStream::connect(socket)
+            .await
+            .context("cannot connect to QMP socket")?;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
+
         reader.read_line(&mut line).await.context("reading QMP greeting")?;
         line.clear();
-        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\"}\n").await?;
+        reader.get_mut()
+            .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
+            .await?;
 
         loop {
             line.clear();
-            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during negotiation"); }
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("QMP closed during capability negotiation");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() { bail!("QMP negotiation error: {value}"); }
-            if value.get("return").is_some() { break; }
+            if value.get("error").is_some() {
+                bail!("QMP negotiation error: {value}");
+            }
+            if value.get("return").is_some() {
+                break;
+            }
         }
 
         let request = serde_json::json!({"execute": command}).to_string() + "\n";
         reader.get_mut().write_all(request.as_bytes()).await?;
         loop {
             line.clear();
-            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed before response"); }
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("QMP closed before command response");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("error").is_some() { bail!("QMP command error: {value}"); }
-            if value.get("return").is_some() { return Ok(value); }
+            if value.get("error").is_some() {
+                bail!("QMP command error: {value}");
+            }
+            if value.get("return").is_some() {
+                return Ok(value);
+            }
         }
     }
 
-    pub async fn wait_for_socket(socket: &Path, attempts: usize) -> Result<()> {
-        for _ in 0..attempts {
-            if socket.exists() { return Ok(()); }
-            sleep(Duration::from_millis(100)).await;
+    /// Ask the guest OS to shut down, then verify that the matching QEMU
+    /// process exits. A timeout leaves the VM in a recoverable stopping state.
+    pub async fn graceful_shutdown(
+        pidfile: &Path,
+        qmp_socket: &Path,
+        timeout: Duration,
+    ) -> Result<()> {
+        if !Self::is_running(pidfile, qmp_socket)? {
+            let _ = fs::remove_file(pidfile);
+            let _ = fs::remove_file(qmp_socket);
+            return Ok(());
         }
-        bail!("QMP socket did not become available")
+        Self::qmp_command(qmp_socket, "system_powerdown").await?;
+        Self::wait_for_exit(pidfile, qmp_socket, timeout).await
+    }
+
+    /// Explicitly terminate QEMU through QMP. This is a forced VM power-off,
+    /// not a guest OS shutdown; callers must make this distinction clear.
+    pub async fn force_stop(pidfile: &Path, qmp_socket: &Path, timeout: Duration) -> Result<()> {
+        if !Self::is_running(pidfile, qmp_socket)? {
+            let _ = fs::remove_file(pidfile);
+            let _ = fs::remove_file(qmp_socket);
+            return Ok(());
+        }
+        Self::qmp_command(qmp_socket, "quit").await?;
+        Self::wait_for_exit(pidfile, qmp_socket, timeout).await
     }
 }
