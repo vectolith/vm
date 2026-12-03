@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -65,6 +65,15 @@ pub struct ProvisioningOperation {
     pub error: Option<String>,
 }
 
+
+/// A worker's time-bounded claim on a durable provisioning operation.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct OperationClaim {
+    pub operation: ProvisioningOperation,
+    pub lease_owner: String,
+    pub lease_expires_at_unix: u64,
+    pub attempt: u64,
+}
 
 /// Durable mapping from a tenant-owned logical instance to its host runtime VM.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -430,6 +439,80 @@ impl TenancyStore {
     }
 
 
+    /// Atomically claim the oldest accepted operation or a running operation
+    /// whose lease has expired. SQLite's IMMEDIATE transaction serializes claims
+    /// across daemon processes sharing this database.
+    pub fn claim_next_operation(
+        &self,
+        worker_id: &str,
+        lease_seconds: u64,
+    ) -> Result<Option<OperationClaim>, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 || lease_seconds == 0 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let candidate: Option<(String, String)> = tx.query_row(
+            "SELECT id, document FROM operations
+             WHERE status = 'accepted' OR (status = 'running' AND lease_expires_at_unix <= ?1)
+             ORDER BY created_at_unix, rowid LIMIT 1",
+            [now], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((operation_id, document)) = candidate else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
+        if !matches!(operation.status, OperationStatus::Accepted | OperationStatus::Running) {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let expires = now.saturating_add(lease_seconds);
+        let attempt: u64 = tx.query_row(
+            "SELECT attempt_count + 1 FROM operations WHERE id = ?1", [&operation_id],
+            |row| row.get(0),
+        )?;
+        operation.status = OperationStatus::Running;
+        operation.updated_at_unix = now;
+        operation.error = None;
+        tx.execute(
+            "UPDATE operations SET status = 'running', document = ?1,
+             lease_owner = ?2, lease_expires_at_unix = ?3, attempt_count = ?4
+             WHERE id = ?5",
+            params![serde_json::to_string(&operation)?, worker_id, expires, attempt, operation_id],
+        )?;
+        tx.commit()?;
+        Ok(Some(OperationClaim { operation, lease_owner: worker_id.to_owned(),
+            lease_expires_at_unix: expires, attempt }))
+    }
+
+    /// Release a claim after a worker determines it cannot proceed. The operation
+    /// returns to accepted only if the caller still owns the current lease.
+    pub fn release_operation_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+    ) -> Result<bool, TenancyStoreError> {
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let document: Option<String> = tx.query_row(
+            "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2 AND status = 'running'",
+            params![operation_id.to_string(), worker_id], |row| row.get(0),
+        ).optional()?;
+        let Some(document) = document else { tx.commit()?; return Ok(false); };
+        let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
+        operation.status = OperationStatus::Accepted;
+        operation.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE operations SET status = 'accepted', document = ?1,
+             lease_owner = NULL, lease_expires_at_unix = 0 WHERE id = ?2 AND lease_owner = ?3",
+            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Persist the logical-instance to runtime-VM association.
     /// The binding is immutable: retries with the same value are idempotent.
     pub fn bind_runtime(
@@ -659,6 +742,16 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
         connection.execute_batch("CREATE INDEX tenants_application_subject_idx ON tenants(application_id, external_subject); PRAGMA user_version = 5;")?;
     }
 
+    if version < 6 {
+        connection.execute_batch(
+            "ALTER TABLE operations ADD COLUMN lease_owner TEXT;
+             ALTER TABLE operations ADD COLUMN lease_expires_at_unix INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE operations ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0;
+             CREATE INDEX operations_claim_idx ON operations(status, lease_expires_at_unix, created_at_unix);
+             PRAGMA user_version = 6;"
+        )?;
+    }
+
     Ok(())
 }
 
@@ -777,6 +870,29 @@ mod tests {
         assert!(store.revoke_api_key(app.id, secret).unwrap());
         assert!(!store.revoke_api_key(app.id, secret).unwrap());
         assert!(matches!(store.authenticate_application(secret), Err(TenancyStoreError::InvalidCredential)));
+    }
+
+    #[test]
+    fn operation_claims_are_exclusive_and_expired_leases_can_be_reclaimed() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "claim-1", spec()).unwrap();
+        let first = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        assert_eq!(first.operation.instance_id, instance.id);
+        assert_eq!(first.attempt, 1);
+        assert!(store.claim_next_operation("worker-b", 60).unwrap().is_none());
+        assert!(!store.release_operation_claim(first.operation.id, "worker-b").unwrap());
+        assert!(store.release_operation_claim(first.operation.id, "worker-a").unwrap());
+        let second = store.claim_next_operation("worker-b", 60).unwrap().unwrap();
+        assert_eq!(second.operation.id, first.operation.id);
+        assert_eq!(second.attempt, 2);
+        assert_eq!(second.lease_owner, "worker-b");
+    }
+
+    #[test]
+    fn operation_claim_rejects_invalid_lease_parameters() {
+        let (store, _, _) = setup();
+        assert!(matches!(store.claim_next_operation("", 10), Err(TenancyStoreError::InvalidOperationLease)));
+        assert!(matches!(store.claim_next_operation("worker", 0), Err(TenancyStoreError::InvalidOperationLease)));
     }
 
     #[test]
