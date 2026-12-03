@@ -62,8 +62,8 @@ impl TenancyStore {
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO applications (id, external_key, document) VALUES (?1, ?2, ?3)",
-            params![app.id.to_string(), app.external_key, serde_json::to_string(&app)?],
+            "INSERT INTO applications (id, external_key, enabled, document) VALUES (?1, ?2, ?3, ?4)",
+            params![app.id.to_string(), app.external_key, app.enabled, serde_json::to_string(&app)?],
         )?;
         tx.commit()?;
         Ok(app)
