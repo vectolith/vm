@@ -6,7 +6,7 @@ use vm_core::{
 };
 use vm_runtime::Runtime;
 use vm_state::{
-    DiskAllocationStatus, Registry, TenancyStore, VmStatus,
+    DiskAllocation, DiskAllocationStatus, Registry, TenancyStore, TenancyStoreError, VmStatus,
 };
 use vm_storage::{create_qcow2_overlay_with_capacity, verify_qcow2_overlay, ManagedDiskRoot};
 
@@ -96,6 +96,74 @@ async fn provision_with_heartbeat(
     }
 }
 
+fn ensure_disk_allocation(
+    tenancy: &TenancyStore,
+    disk_root: &ManagedDiskRoot,
+    operation_id: vm_core::OperationId,
+    worker_id: &str,
+    instance_id: vm_core::InstanceId,
+    backing_path: &std::path::Path,
+    image_reference: &str,
+    capacity_bytes: u64,
+) -> anyhow::Result<DiskAllocation> {
+    let expected_overlay = disk_root.overlay_path(instance_id);
+    let mut allocation = match tenancy.get_disk_allocation(instance_id) {
+        Ok(existing) => existing,
+        Err(TenancyStoreError::NotFound) => tenancy.reserve_disk_allocation(
+            operation_id, worker_id, instance_id, image_reference,
+            expected_overlay.clone(), capacity_bytes,
+        )?,
+        Err(error) => return Err(error.into()),
+    };
+
+    disk_root.validate_overlay_path(instance_id, &allocation.overlay_path)?;
+    let expected_backing = backing_path.canonicalize()?;
+    if allocation.backing_path.canonicalize()? != expected_backing
+        || allocation.capacity_bytes != capacity_bytes
+        || allocation.image_reference != image_reference
+    {
+        anyhow::bail!("persisted disk allocation does not match the selected managed image and instance capacity");
+    }
+
+    let target_metadata = std::fs::symlink_metadata(&allocation.overlay_path);
+    let target_exists = match target_metadata {
+        Ok(metadata) if metadata.file_type().is_file() => true,
+        Ok(_) => anyhow::bail!("existing overlay target is not a regular file; refusing adoption"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+
+    match allocation.status {
+        DiskAllocationStatus::Failed => anyhow::bail!("disk allocation is marked failed and requires operator review"),
+        DiskAllocationStatus::Allocated => {
+            if !target_exists {
+                anyhow::bail!("allocated disk overlay is missing; refusing to recreate it automatically");
+            }
+            verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
+        }
+        DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating => {
+            if allocation.status == DiskAllocationStatus::Reserved {
+                allocation = tenancy.transition_disk_allocation(
+                    operation_id, worker_id, instance_id, DiskAllocationStatus::Creating,
+                )?;
+            }
+            if target_exists {
+                // Adopt only after exact backing-chain and virtual-capacity verification.
+                verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
+            } else {
+                create_qcow2_overlay_with_capacity(
+                    &expected_backing, &allocation.overlay_path, capacity_bytes,
+                )?;
+                verify_qcow2_overlay(&allocation.overlay_path, &expected_backing, capacity_bytes)?;
+            }
+            allocation = tenancy.transition_disk_allocation(
+                operation_id, worker_id, instance_id, DiskAllocationStatus::Allocated,
+            )?;
+        }
+    }
+    Ok(allocation)
+}
+
 async fn provision_one(
     tenancy: &TenancyStore,
     registry: &Registry,
@@ -109,26 +177,12 @@ async fn provision_one(
 ) -> anyhow::Result<()> {
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
-    let overlay = disk_root.overlay_path(instance_id);
-    let allocation = tenancy.reserve_disk_allocation(
-        operation_id, worker_id, instance_id, &image.reference,
-        overlay.clone(), instance.spec.resources.disk_capacity_bytes,
-    )?;
-    tenancy.transition_disk_allocation(
-        operation_id, worker_id, instance_id, DiskAllocationStatus::Creating,
+    let allocation = ensure_disk_allocation(
+        tenancy, disk_root, operation_id, worker_id, instance_id,
+        &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
     )?;
     tenancy.transition_instance(
         application_id, tenant_id, instance_id, InstanceState::Starting, None,
-    )?;
-
-    create_qcow2_overlay_with_capacity(
-        &allocation.backing_path, &allocation.overlay_path, allocation.capacity_bytes,
-    )?;
-    verify_qcow2_overlay(
-        &allocation.overlay_path, &allocation.backing_path, allocation.capacity_bytes,
-    )?;
-    tenancy.transition_disk_allocation(
-        operation_id, worker_id, instance_id, DiskAllocationStatus::Allocated,
     )?;
 
     let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
