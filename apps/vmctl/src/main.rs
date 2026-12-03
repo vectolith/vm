@@ -222,6 +222,17 @@ async fn main() -> Result<()> {
                 let _ = registry.transition(vm.vm.uuid, VmStatus::Failed, Some(error.to_string()));
                 return Err(error);
             }
+
+            // Re-apply registry-owned hot-plugged disks after every VM start.
+            let saved = registry.get(vm.vm.uuid)?;
+            for disk in saved.attached_disks.values() {
+                if let Err(error) = Runtime::attach_disk(&qmp_socket, &disk.path, &disk.device_id).await {
+                    let message = format!("failed to restore attached disk {}: {error}", disk.device_id);
+                    let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+                    let _ = registry.transition(vm.vm.uuid, VmStatus::Failed, Some(message.clone()));
+                    bail!("{message}");
+                }
+            }
             registry.transition(vm.vm.uuid, VmStatus::Running, None)?;
             println!("VM launched: {} ({})", vm.vm.name, vm.vm.uuid);
         }
