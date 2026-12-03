@@ -289,9 +289,9 @@ async fn provision_one(
         .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
     let guest_os = match instance.spec.guest_os.to_ascii_lowercase().as_str() {
         "linux" => GuestOs::Linux,
-        "windows" => GuestOs::Windows,
+        "windows" => anyhow::bail!("Windows guest provisioning is not enabled on this backend yet"),
         "macos" | "mac" => anyhow::bail!("macOS guests are unavailable on the generic Linux backend"),
-        _ => GuestOs::Other,
+        other => anyhow::bail!("unsupported guest OS for the initial backend: {other}"),
     };
     let config = VmConfig {
         vm: VmIdentity {
