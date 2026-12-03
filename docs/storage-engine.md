@@ -16,10 +16,18 @@ The CLI accepts absolute paths. Snapshot names are restricted to 1-64 ASCII
 letters, digits, hyphens, and underscores. All qemu-img arguments are passed
 as separate process arguments; they are not interpolated into a shell command.
 
-Internal snapshot creation, restore, and deletion require the guest to be
-fully stopped. The current CLI does not yet cross-check the VM registry before
-these operations, so the operator must enforce that precondition. Restoring a
-snapshot rewinds disk contents and can discard subsequent writes.
+Internal snapshot creation, restore, and deletion require the disk to be
+registered to at least one VM and every VM referencing it to be stopped. The
+CLI checks registry lifecycle state and verifies that no matching QEMU process
+is live before it allows a mutation. Use `--registry` to select a non-default
+registry path. Restoring a snapshot rewinds disk contents and can discard
+subsequent writes.
+
+The registry is a single-writer local JSON store, not a cross-process lock.
+Consequently, the check is a guardrail for normal CLI operation, not a
+transactional exclusion mechanism against a separately launched QEMU process
+or another process modifying the registry concurrently. Do not modify disks
+outside VECTOLITH while a VM is starting or running.
 
 The consistency check is read-only. No automatic repair is attempted. Image
 creation refuses existing paths, but disk resizing, backing-file chains,
