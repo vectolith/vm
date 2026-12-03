@@ -2008,6 +2008,33 @@ mod tests {
     }
 
     #[test]
+    fn cgroup_bindings_are_durable_and_require_the_current_provisioning_lease() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "cgroup-binding", spec()).unwrap();
+        let claim = store.claim_next_operation("cgroup-worker", 60).unwrap().unwrap();
+        let root = std::env::temp_dir().join(format!("vectolith-cgroup-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(matches!(
+            store.bind_instance_cgroup(claim.operation.id, "intruder", instance.id, root.clone(),
+                2 * 1024 * 1024, 100_000, 100_000, 128),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        let binding = store.bind_instance_cgroup(
+            claim.operation.id, "cgroup-worker", instance.id, root.clone(),
+            2 * 1024 * 1024, 200_000, 100_000, 128,
+        ).unwrap();
+        assert_eq!(binding.relative_path, instance.id.to_string());
+        assert_eq!(store.get_instance_cgroup(instance.id).unwrap(), binding);
+        assert_eq!(store.list_instance_cgroups().unwrap(), vec![binding.clone()]);
+        assert!(matches!(
+            store.bind_instance_cgroup(claim.operation.id, "cgroup-worker", instance.id, root.clone(),
+                4 * 1024 * 1024, 200_000, 100_000, 128),
+            Err(TenancyStoreError::RuntimeBindingConflict)
+        ));
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn records_and_authorizes_workloads_only_in_their_tenant() {
         let (store, app, tenant) = setup();
         let workload = WorkloadIdentity { id: WorkloadId::new(), application_id: app.id,
