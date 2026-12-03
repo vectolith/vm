@@ -97,6 +97,13 @@ impl InstanceCgroup {
             .context("attaching QEMU process to instance cgroup")
     }
 
+    /// Confirm that a process is currently a member of this instance cgroup.
+    pub fn contains_pid(&self, pid: u32) -> Result<bool> {
+        if pid == 0 { bail!("PID zero is not a valid instance process"); }
+        let processes = read_control(&self.path, "cgroup.procs")?;
+        Ok(processes.lines().any(|line| line.trim().parse::<u32>().ok() == Some(pid)))
+    }
+
     pub fn memory_current_bytes(&self) -> Result<u64> {
         read_control(&self.path, "memory.current")?
             .parse().context("parsing cgroup memory.current")
