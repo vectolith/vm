@@ -31,6 +31,22 @@ pub struct InstanceCgroup {
     path: PathBuf,
 }
 
+pub fn validate_delegated_root(root: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize().context("canonicalizing delegated cgroup v2 root")?;
+    if !root.is_dir() { bail!("delegated cgroup root is not a directory"); }
+    let available = read_control(&root, "cgroup.controllers")?;
+    let enabled = read_control(&root, "cgroup.subtree_control")?;
+    for controller in ["cpu", "memory", "pids"] {
+        if !available.split_whitespace().any(|value| value == controller) {
+            bail!("cgroup v2 controller is unavailable: {controller}");
+        }
+        if !enabled.split_whitespace().any(|value| value.trim_start_matches('+') == controller) {
+            bail!("cgroup v2 controller is not enabled in delegated subtree: {controller}");
+        }
+    }
+    Ok(root)
+}
+
 impl InstanceCgroup {
     /// Create a per-instance cgroup below an already delegated cgroup v2 root.
     /// The identifier must be a canonical UUID to prevent path traversal.
