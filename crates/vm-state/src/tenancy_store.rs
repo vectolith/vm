@@ -350,11 +350,16 @@ impl TenancyStore {
     /// method rejects relative paths and persists one immutable allocation per instance.
     pub fn reserve_disk_allocation(
         &self,
+        operation_id: OperationId,
+        worker_id: &str,
         instance_id: InstanceId,
         image_reference: &str,
         overlay_path: std::path::PathBuf,
         capacity_bytes: u64,
     ) -> Result<DiskAllocation, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
         if !overlay_path.is_absolute() || capacity_bytes == 0 {
             return Err(TenancyStoreError::Validation("invalid disk allocation path or capacity".into()));
         }
@@ -370,7 +375,18 @@ impl TenancyStore {
             created_at_unix: now, updated_at_unix: now,
         };
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let operation_document: Option<String> = tx.query_row(
+            "SELECT document FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running'
+             AND lease_owner = ?3 AND lease_expires_at_unix > ?4",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            |row| row.get(0),
+        ).optional()?;
+        if operation_document.is_none() {
+            return Err(TenancyStoreError::OperationClaimLost);
+        }
         let instance_document: Option<String> = tx.query_row(
             "SELECT document FROM instances WHERE id = ?1",
             [instance_id.to_string()], |row| row.get(0),
@@ -406,11 +422,25 @@ impl TenancyStore {
     /// provisioning operation should call this method.
     pub fn transition_disk_allocation(
         &self,
+        operation_id: OperationId,
+        worker_id: &str,
         instance_id: InstanceId,
         next: DiskAllocationStatus,
     ) -> Result<DiskAllocation, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let operation_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running'
+             AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            |row| row.get(0),
+        )?;
+        if !operation_exists { return Err(TenancyStoreError::OperationClaimLost); }
         let document: Option<String> = tx.query_row(
             "SELECT document FROM disk_allocations WHERE instance_id = ?1",
             [instance_id.to_string()], |row| row.get(0),
@@ -1150,20 +1180,21 @@ mod tests {
         };
         let image = store.register_managed_image(image).unwrap();
         let overlay = std::env::temp_dir().join(format!("vectolith-overlay-{}.qcow2", uuid::Uuid::new_v4()));
-        let reserved = store.reserve_disk_allocation(instance.id, &image.reference, overlay.clone(), 10_000).unwrap();
+        let claim = store.claim_next_operation("disk-worker", 60).unwrap().unwrap();
+        let reserved = store.reserve_disk_allocation(claim.operation.id, "disk-worker", instance.id, &image.reference, overlay.clone(), 10_000).unwrap();
         assert_eq!(reserved.status, DiskAllocationStatus::Reserved);
         assert_eq!(store.list_incomplete_disk_allocations().unwrap(), vec![reserved.clone()]);
         assert!(matches!(
-            store.reserve_disk_allocation(instance.id, &image, overlay.clone(), 10_000),
+            store.reserve_disk_allocation(claim.operation.id, "disk-worker", instance.id, &image, overlay.clone(), 10_000),
             Err(TenancyStoreError::DiskAllocationExists)
         ));
-        let creating = store.transition_disk_allocation(instance.id, DiskAllocationStatus::Creating).unwrap();
+        let creating = store.transition_disk_allocation(claim.operation.id, "disk-worker", instance.id, DiskAllocationStatus::Creating).unwrap();
         assert_eq!(creating.status, DiskAllocationStatus::Creating);
-        let allocated = store.transition_disk_allocation(instance.id, DiskAllocationStatus::Allocated).unwrap();
+        let allocated = store.transition_disk_allocation(claim.operation.id, "disk-worker", instance.id, DiskAllocationStatus::Allocated).unwrap();
         assert_eq!(allocated.status, DiskAllocationStatus::Allocated);
         assert!(store.list_incomplete_disk_allocations().unwrap().is_empty());
         assert!(matches!(
-            store.transition_disk_allocation(instance.id, DiskAllocationStatus::Failed),
+            store.transition_disk_allocation(claim.operation.id, "disk-worker", instance.id, DiskAllocationStatus::Failed),
             Err(TenancyStoreError::InvalidDiskAllocationTransition)
         ));
         assert_eq!(store.get_disk_allocation(instance.id).unwrap(), allocated);
