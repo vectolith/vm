@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/vm-core", "crates/vm-runtime", "crates/vm-state", "apps/vmctl"]
+members = ["crates/vm-core", "crates/vm-runtime", "crates/vm-state", "crates/vm-storage", "apps/vmctl"]
 
 [workspace.package]
 version = "0.1.0"
