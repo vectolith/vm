@@ -194,7 +194,7 @@ pub async fn run(
                         Err(TenancyStoreError::NotFound) => true,
                         Err(_) => false,
                     };
-                    if release_disk {
+                    if runtime_stopped && cgroup_cleanup_verified && release_disk {
                         let _ = tenancy.release_disk_capacity(claim.operation.instance_id);
                     }
                     let _ = tenancy.complete_operation_claim(
