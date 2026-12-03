@@ -65,7 +65,19 @@ registry lifecycle state and the matching QEMU process before mutation. The
 registry path can be supplied with `--registry`; otherwise the default
 registry is used. Restoring a snapshot rewinds the virtual disk contents.
 The current consistency check reports errors; it does not attempt repair.
-Disk hot-attach/detach and external snapshot chains remain future work.
+Live VirtIO disk hot-plug is available through QMP:
+
+```sh
+vectolith-vm attach-disk /run/user/1000/vectolith/example.sock /var/lib/vectolith-vm/disks/data.qcow2 data01
+vectolith-vm detach-disk /run/user/1000/vectolith/example.sock data01 --timeout-secs 30
+```
+
+The target VM must be running. The guest operating system must support VirtIO
+block devices and recognize the attached disk before it can be used. Detach
+waits for QEMU's `DEVICE_DELETED` event before removing the block node; the
+guest should unmount and flush the disk before requesting detach. The runtime
+does not yet persist hot-plugged device inventory in the VM registry, and
+external snapshot chains remain future work.
 
 ## Validate and run
 
