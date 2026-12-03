@@ -69,6 +69,7 @@ fn begin_start(registry: &Registry, vm: &VmConfig, qmp: PathBuf, pid: PathBuf) -
             if matches!(record.status, VmStatus::Running | VmStatus::Starting | VmStatus::Stopping) {
                 bail!("VM {} is already in state {}", vm.vm.name, record.status.as_str());
             }
+            registry.update_definition(vm.vm.uuid, vm.clone(), qmp, pid)?;
             registry.transition(vm.vm.uuid, VmStatus::Starting, None)?;
         }
         Err(RegistryError::NotFound(_)) => {
