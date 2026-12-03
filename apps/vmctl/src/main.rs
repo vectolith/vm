@@ -65,6 +65,8 @@ enum Commands {
         #[arg(long)]
         registry: Option<PathBuf>,
     },
+    /// List disks recorded as attached to a VM.
+    DiskList { qmp_socket: PathBuf, #[arg(long)] registry: Option<PathBuf> },
     Status { qmp_socket: PathBuf },
     Shutdown {
         qmp_socket: PathBuf,
@@ -263,6 +265,20 @@ async fn main() -> Result<()> {
             Runtime::detach_disk(&qmp_socket, &device_id, Duration::from_secs(timeout_secs)).await?;
             registry.remove_attached_disk(record.config.vm.uuid, &device_id)?;
             println!("Disk detached from {}: {}", record.config.vm.name, device_id);
+        }
+        Commands::DiskList { qmp_socket, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            println!("VM: {} ({})", record.config.vm.name, record.config.vm.uuid);
+            if record.attached_disks.is_empty() {
+                println!("No additional disks are recorded.");
+            } else {
+                for disk in record.attached_disks.values() {
+                    println!("{}\t{}\t{}", disk.device_id, disk.path.display(), disk.node_name);
+                }
+            }
         }
         Commands::Status { qmp_socket } => {
             println!("{}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
