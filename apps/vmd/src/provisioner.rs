@@ -46,6 +46,18 @@ pub async fn run(
                     claim.operation.tenant_id, claim.operation.instance_id,
                 ).await {
                     eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
+                    let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
+                    let pidfile = runtime_root.join(format!("{}.pid", claim.operation.instance_id));
+                    if matches!(Runtime::is_running(&pidfile, &qmp_socket), Ok(true)) {
+                        let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+                        if let Ok(record) = registry.get(claim.operation.instance_id.0) {
+                            if matches!(record.status, VmStatus::Starting | VmStatus::Running) {
+                                let _ = registry.transition(
+                                    claim.operation.instance_id.0, VmStatus::Failed, Some(error.to_string()),
+                                );
+                            }
+                        }
+                    }
                     if let Ok(allocation) = tenancy.get_disk_allocation(claim.operation.instance_id) {
                         if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
                             let _ = tenancy.transition_disk_allocation(
