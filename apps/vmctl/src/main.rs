@@ -231,9 +231,23 @@ async fn main() -> Result<()> {
             if record.status != VmStatus::Running || !Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
                 bail!("disk hot-attach requires a running VM");
             }
-            vm_storage::inspect(&path)?;
-            Runtime::attach_disk(&qmp_socket, &path, &device_id).await?;
-            println!("Disk attached to {} as {}", record.config.vm.name, device_id);
+            let disk = fs::canonicalize(&path)
+                .with_context(|| format!("resolving disk path {}", path.display()))?;
+            vm_storage::inspect(&disk)?;
+            if record.attached_disks.contains_key(&device_id) {
+                bail!("device ID {device_id} is already present in the VM registry");
+            }
+            if record.attached_disks.values().any(|attached| attached.path == disk) {
+                bail!("this disk is already recorded as attached to the VM");
+            }
+            Runtime::attach_disk(&qmp_socket, &disk, &device_id).await?;
+            let node_name = format!("vectolith_{device_id}");
+            if let Err(error) = registry.record_attached_disk(
+                record.config.vm.uuid, device_id.clone(), disk.clone(), node_name
+            ) {
+                bail!("QEMU attached the disk at {}, but registry persistence failed: {error}. Reconcile the runtime inventory before further changes", disk.display());
+            }
+            println!("Disk attached to {} as {} ({})", record.config.vm.name, device_id, disk.display());
         }
         Commands::DetachDisk { qmp_socket, device_id, timeout_secs, registry: registry_path } => {
             let registry = open_registry(registry_path)?;
@@ -243,7 +257,11 @@ async fn main() -> Result<()> {
             if record.status != VmStatus::Running || !Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
                 bail!("disk hot-detach requires a running VM");
             }
+            if !record.attached_disks.contains_key(&device_id) {
+                bail!("device {device_id} is not present in the VM registry");
+            }
             Runtime::detach_disk(&qmp_socket, &device_id, Duration::from_secs(timeout_secs)).await?;
+            registry.remove_attached_disk(record.config.vm.uuid, &device_id)?;
             println!("Disk detached from {}: {}", record.config.vm.name, device_id);
         }
         Commands::Status { qmp_socket } => {
