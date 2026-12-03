@@ -122,6 +122,27 @@ impl InstanceCgroup {
         Ok(processes.lines().any(|line| line.trim().parse::<u32>().ok() == Some(pid)))
     }
 
+    /// Read back the kernel-enforced ceilings for recovery verification.
+    pub fn limits(&self) -> Result<CgroupLimits> {
+        let memory_max_bytes = read_control(&self.path, "memory.max")?
+            .parse().context("parsing cgroup memory.max")?;
+        let cpu = read_control(&self.path, "cpu.max")?;
+        let mut cpu_fields = cpu.split_whitespace();
+        let cpu_quota_micros = cpu_fields.next().context("missing cpu.max quota")?
+            .parse().context("parsing cpu.max quota")?;
+        let cpu_period_micros = cpu_fields.next().context("missing cpu.max period")?
+            .parse().context("parsing cpu.max period")?;
+        if cpu_fields.next().is_some() { bail!("unexpected fields in cgroup cpu.max"); }
+        let pids_max = read_control(&self.path, "pids.max")?
+            .parse().context("parsing cgroup pids.max")?;
+        CgroupLimits { memory_max_bytes, cpu_quota_micros, cpu_period_micros, pids_max }.validate()
+    }
+
+    /// True only when the kernel reports no processes in this cgroup.
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(read_control(&self.path, "cgroup.procs")?.trim().is_empty())
+    }
+
     pub fn memory_current_bytes(&self) -> Result<u64> {
         read_control(&self.path, "memory.current")?
             .parse().context("parsing cgroup memory.current")
