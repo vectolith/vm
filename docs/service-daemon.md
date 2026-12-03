@@ -68,10 +68,12 @@ background provisioning worker. The worker claims durable operations with an
 exclusive lease, renews the lease while provisioning, resolves the managed
 image reference, reserves a tenant instance disk, creates or safely adopts a
 QCOW2 overlay only after backing-chain and capacity verification, starts QEMU
-through the runtime layer, verifies QMP guest status, persists the runtime
-binding, and atomically completes the operation and logical instance state.
-Disk journal transitions are checked against the active, unexpired operation
-lease. Interrupted overlay creation is reconciled conservatively: an existing
+through the runtime layer, and verifies QMP guest status. It atomically commits
+the runtime binding, Ready logical-instance state, and operation success in
+one SQLite transaction. The final commit rechecks that the application and
+tenant remain enabled and that the worker still owns the unexpired lease.
+Disk journal transitions and the Provisioning-to-Starting transition are also
+checked against that lease. Interrupted overlay creation is reconciled conservatively: an existing
 file is adopted only when its format, backing image, and virtual capacity match;
 an ambiguous or mismatched target is not overwritten or deleted.
 
