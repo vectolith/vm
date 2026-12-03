@@ -933,9 +933,8 @@ impl TenancyStore {
         error: Option<String>,
     ) -> Result<Instance, TenancyStoreError> {
         if worker_id.trim().is_empty() || worker_id.len() > 128
-            || !matches!(next, InstanceState::Ready | InstanceState::Failed)
-            || (next == InstanceState::Failed && error.as_deref().unwrap_or("").trim().is_empty())
-            || (next == InstanceState::Ready && error.is_some()) {
+            || next != InstanceState::Failed
+            || error.as_deref().unwrap_or("").trim().is_empty() {
             return Err(TenancyStoreError::InvalidOperationLease);
         }
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
@@ -965,7 +964,7 @@ impl TenancyStore {
         }
         instance.state = next;
         instance.updated_at_unix = now;
-        operation.status = if next == InstanceState::Ready { OperationStatus::Succeeded } else { OperationStatus::Failed };
+        operation.status = OperationStatus::Failed;
         operation.updated_at_unix = now;
         operation.error = error;
         tx.execute(
@@ -1729,7 +1728,10 @@ mod tests {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "complete-operation", spec()).unwrap();
         let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
-        let ready = store.complete_operation_claim(claim.operation.id, "worker-a", InstanceState::Ready, None).unwrap();
+        store.reserve_instance_capacity(instance.id, 2, 2048, 10_000,
+            HostCapacityLimits { vcpus: 4, memory_mib: 4096, disk_bytes: 20_000 }).unwrap();
+        store.transition_instance_claim(claim.operation.id, "worker-a", InstanceState::Starting).unwrap();
+        let ready = store.complete_provisioning_claim(claim.operation.id, "worker-a", "runtime-complete-001").unwrap();
         assert_eq!(ready.id, instance.id);
         assert_eq!(ready.state, InstanceState::Ready);
         let operation = store.get_operation(app.id, tenant.id, claim.operation.id).unwrap();
@@ -1790,7 +1792,7 @@ mod tests {
             conn.execute("UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
                 [claim.operation.id.to_string()]).unwrap();
         }
-        assert!(matches!(store.complete_operation_claim(claim.operation.id, "worker-a", InstanceState::Ready, None),
+        assert!(matches!(store.complete_operation_claim(claim.operation.id, "worker-a", InstanceState::Failed, Some("expired".into())),
             Err(TenancyStoreError::OperationClaimLost)));
         assert_eq!(store.get_instance(app.id, tenant.id, instance.id).unwrap().state, InstanceState::Provisioning);
     }
