@@ -28,7 +28,7 @@ Application credential storage and security assumptions are documented in [Appli
 See [Product and service architecture](docs/product-and-service-architecture.md)
 for the tenancy model, service boundaries, execution contract, security
 requirements, and implementation sequence. See [Service daemon](docs/service-daemon.md)
-for daemon configuration and health endpoints.
+for daemon configuration and health endpoints. The current tenant HTTP contract is documented in [NEXORA API](docs/nexora-api.md).
 
 ## Initial scope
 
