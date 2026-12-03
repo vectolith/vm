@@ -1,5 +1,5 @@
 pub mod tenancy_store;
-pub use tenancy_store::{TenancyStore, TenancyStoreError};
+pub use tenancy_store::{OperationStatus, ProvisioningOperation, TenancyStore, TenancyStoreError};
 
 use serde::{Deserialize, Serialize};
 use std::{
