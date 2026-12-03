@@ -20,6 +20,16 @@ enum Commands {
     CreateDisk { path: PathBuf, size_gib: u64 },
     /// Inspect a QCOW2 virtual disk.
     InspectDisk { path: PathBuf },
+    /// Run a read-only QCOW2 consistency check.
+    CheckDisk { path: PathBuf },
+    /// Create an internal QCOW2 snapshot (VM must be stopped).
+    SnapshotCreate { path: PathBuf, name: String },
+    /// List internal QCOW2 snapshots.
+    SnapshotList { path: PathBuf },
+    /// Restore an internal QCOW2 snapshot (VM must be stopped).
+    SnapshotRestore { path: PathBuf, name: String },
+    /// Delete an internal QCOW2 snapshot (VM must be stopped).
+    SnapshotDelete { path: PathBuf, name: String },
     Start {
         config: PathBuf,
         #[arg(long)]
@@ -105,6 +115,27 @@ async fn main() -> Result<()> {
             if let Some(actual) = info.actual_size_bytes {
                 println!("Actual size: {} bytes", actual);
             }
+        }
+        Commands::CheckDisk { path } => {
+            vm_storage::check(&path)?;
+            println!("QCOW2 consistency check passed: {}", path.display());
+        }
+        Commands::SnapshotCreate { path, name } => {
+            vm_storage::create_snapshot(&path, &name)?;
+            println!("Snapshot created: {name}");
+        }
+        Commands::SnapshotList { path } => {
+            for snapshot in vm_storage::list_snapshots(&path)? {
+                println!("{}\t{}\t{}\t{}", snapshot.id, snapshot.name, snapshot.date, snapshot.vm_clock);
+            }
+        }
+        Commands::SnapshotRestore { path, name } => {
+            vm_storage::restore_snapshot(&path, &name)?;
+            println!("Snapshot restored: {name}");
+        }
+        Commands::SnapshotDelete { path, name } => {
+            vm_storage::delete_snapshot(&path, &name)?;
+            println!("Snapshot deleted: {name}");
         }
         Commands::Validate { config } => {
             let vm = load_config(&config)?;
