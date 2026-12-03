@@ -923,6 +923,17 @@ impl TenancyStore {
         let mut operation: ProvisioningOperation = serde_json::from_str(
             &operation_document.ok_or(TenancyStoreError::OperationClaimLost)?
         )?;
+        let owner_status: Option<(i64, String)> = tx.query_row(
+            "SELECT a.enabled, t.document FROM applications a
+             INNER JOIN tenants t ON t.application_id = a.id
+             WHERE a.id = ?1 AND t.id = ?2",
+            params![operation.application_id.to_string(), operation.tenant_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let (application_enabled, tenant_document) = owner_status.ok_or(TenancyStoreError::NotFound)?;
+        let tenant: Tenant = serde_json::from_str(&tenant_document)?;
+        if application_enabled == 0 { return Err(TenancyStoreError::ApplicationDisabled); }
+        if !tenant.enabled { return Err(TenancyStoreError::Disabled); }
         let instance_document: Option<String> = tx.query_row(
             "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
             params![operation.instance_id.to_string(), operation.application_id.to_string(), operation.tenant_id.to_string()],
