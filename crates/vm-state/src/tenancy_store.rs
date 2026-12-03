@@ -547,6 +547,32 @@ impl TenancyStore {
         Ok(workload)
     }
 
+    /// Revalidate that the application and tenant are enabled before a
+    /// queued provisioning operation performs host-side work.
+    pub fn ensure_tenant_enabled(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+    ) -> Result<(), TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let row: Option<(i64, String)> = conn.query_row(
+            "SELECT a.enabled, t.document FROM applications a
+             INNER JOIN tenants t ON t.application_id = a.id
+             WHERE a.id = ?1 AND t.id = ?2",
+            params![application_id.to_string(), tenant_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let (application_enabled, tenant_document) = row.ok_or(TenancyStoreError::NotFound)?;
+        if application_enabled == 0 {
+            return Err(TenancyStoreError::ApplicationDisabled);
+        }
+        let tenant: Tenant = serde_json::from_str(&tenant_document)?;
+        if !tenant.enabled {
+            return Err(TenancyStoreError::Disabled);
+        }
+        Ok(())
+    }
+
     pub fn get_instance(
         &self,
         application_id: ApplicationId,
