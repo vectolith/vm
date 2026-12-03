@@ -22,15 +22,6 @@ enum Commands {
     InspectDisk { path: PathBuf },
     /// Run a read-only QCOW2 consistency check.
     CheckDisk { path: PathBuf },
-    /// Hot-attach a QCOW2 disk to a running VM as a VirtIO block device.
-    AttachDisk { qmp_socket: PathBuf, path: PathBuf, device_id: String },
-    /// Detach a VirtIO block device from a running VM.
-    DetachDisk {
-        qmp_socket: PathBuf,
-        device_id: String,
-        #[arg(long, default_value_t = 30)]
-        timeout_secs: u64,
-    },
     /// Create an internal QCOW2 snapshot (VM must be stopped).
     SnapshotCreate {
         path: PathBuf,
@@ -66,7 +57,14 @@ enum Commands {
     /// Hot-attach an additional QCOW2 disk to a running VM.
     AttachDisk { qmp_socket: PathBuf, path: PathBuf, device_id: String, #[arg(long)] registry: Option<PathBuf> },
     /// Request hot-detach of a VirtIO disk from a running VM.
-    DetachDisk { qmp_socket: PathBuf, device_id: String, #[arg(long)] registry: Option<PathBuf> },
+    DetachDisk {
+        qmp_socket: PathBuf,
+        device_id: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
     Status { qmp_socket: PathBuf },
     Shutdown {
         qmp_socket: PathBuf,
@@ -198,14 +196,6 @@ async fn main() -> Result<()> {
             vm_storage::delete_snapshot(&path, &name)?;
             println!("Snapshot deleted: {name}");
         }
-        Commands::AttachDisk { qmp_socket, path, device_id } => {
-            Runtime::attach_disk(&qmp_socket, &path, &device_id).await?;
-            println!("Disk attached as VirtIO device: {device_id}");
-        }
-        Commands::DetachDisk { qmp_socket, device_id, timeout_secs } => {
-            Runtime::detach_disk(&qmp_socket, &device_id, Duration::from_secs(timeout_secs)).await?;
-            println!("Disk detached: {device_id}");
-        }
         Commands::Validate { config } => {
             let vm = load_config(&config)?;
             vm.validate_for_initial_backend()?;
@@ -245,7 +235,7 @@ async fn main() -> Result<()> {
             Runtime::attach_disk(&qmp_socket, &path, &device_id).await?;
             println!("Disk attached to {} as {}", record.config.vm.name, device_id);
         }
-        Commands::DetachDisk { qmp_socket, device_id, registry: registry_path } => {
+        Commands::DetachDisk { qmp_socket, device_id, timeout_secs, registry: registry_path } => {
             let registry = open_registry(registry_path)?;
             let record = registry.list()?.into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
@@ -253,8 +243,8 @@ async fn main() -> Result<()> {
             if record.status != VmStatus::Running || !Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
                 bail!("disk hot-detach requires a running VM");
             }
-            Runtime::detach_disk(&qmp_socket, &device_id).await?;
-            println!("Disk detach requested for {} device {}", record.config.vm.name, device_id);
+            Runtime::detach_disk(&qmp_socket, &device_id, Duration::from_secs(timeout_secs)).await?;
+            println!("Disk detached from {}: {}", record.config.vm.name, device_id);
         }
         Commands::Status { qmp_socket } => {
             println!("{}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
