@@ -116,13 +116,24 @@ pub async fn run(
                             }
                         }
                     }
-                    if let Ok(allocation) = tenancy.get_disk_allocation(claim.operation.instance_id) {
-                        if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
-                            let _ = tenancy.transition_disk_allocation(
-                                claim.operation.id, &worker_id, claim.operation.instance_id,
-                                DiskAllocationStatus::Failed,
-                            );
+                    let release_disk = match tenancy.get_disk_allocation(claim.operation.instance_id) {
+                        Ok(allocation) => {
+                            if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
+                                let _ = tenancy.transition_disk_allocation(
+                                    claim.operation.id, &worker_id, claim.operation.instance_id,
+                                    DiskAllocationStatus::Failed,
+                                );
+                            }
+                            matches!(
+                                std::fs::symlink_metadata(&allocation.overlay_path),
+                                Err(ref fs_error) if fs_error.kind() == std::io::ErrorKind::NotFound
+                            )
                         }
+                        Err(TenancyStoreError::NotFound) => true,
+                        Err(_) => false,
+                    };
+                    if release_disk {
+                        let _ = tenancy.release_disk_capacity(claim.operation.instance_id);
                     }
                     let _ = tenancy.complete_operation_claim(
                         claim.operation.id, &worker_id, InstanceState::Failed,
