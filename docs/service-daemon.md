@@ -33,8 +33,11 @@ recovery controller.
 | `VECTOLITH_VM_DATABASE` | `$VECTOLITH_VM_DATA_DIR/tenancy.sqlite3` | Tenant and logical-instance database |
 | `VECTOLITH_VM_LISTEN` | `127.0.0.1:8080` | HTTP listen address |
 
-The process needs write access to the data directory and access to the QEMU
-processes and QMP sockets represented in its registry. The daemon creates
+The data directory itself must be an absolute directory owned by the daemon
+effective user with no group/other permissions; the daemon refuses an unsafe
+root. Registry and database overrides must be absolute direct children of that
+directory. The process also needs access to the QEMU processes and QMP sockets
+represented in its registry. The daemon creates
 `disks/` and `runtime/` beneath the data directory as private mode-0700
 directories owned by its effective user. The managed disk and runtime root
 helpers reject symlink roots, non-directories, group/other permissions, and
