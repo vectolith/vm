@@ -183,8 +183,8 @@ async fn provision_one(
         &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
     )?;
     if instance.state == InstanceState::Provisioning {
-        tenancy.transition_instance(
-            application_id, tenant_id, instance_id, InstanceState::Starting, None,
+        tenancy.transition_instance_claim(
+            operation_id, worker_id, InstanceState::Starting,
         )?;
     } else if instance.state != InstanceState::Starting {
         anyhow::bail!("instance state {:?} cannot enter provisioning recovery", instance.state);
