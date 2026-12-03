@@ -762,6 +762,24 @@ mod tests {
         assert_eq!(stored.len(), 64);
     }
     #[test]
+    fn tenant_lookup_and_credential_revocation_are_application_scoped() {
+        let (store, app, tenant) = setup();
+        let other_app = Application { id: ApplicationId::new(), name: "other".into(),
+            external_key: "other-app".into(), enabled: true };
+        store.register_application(other_app.clone()).unwrap();
+        let secret = "vct_test_key_revocation_0123456789abcdef0123456789";
+        store.register_api_key(app.id, secret).unwrap();
+        assert_eq!(store.get_tenant_by_external_subject(app.id, "account-1").unwrap(), tenant);
+        assert!(matches!(
+            store.get_tenant_by_external_subject(other_app.id, "account-1"),
+            Err(TenancyStoreError::NotFound)
+        ));
+        assert!(store.revoke_api_key(app.id, secret).unwrap());
+        assert!(!store.revoke_api_key(app.id, secret).unwrap());
+        assert!(matches!(store.authenticate_application(secret), Err(TenancyStoreError::InvalidCredential)));
+    }
+
+    #[test]
     fn runtime_binding_is_durable_scoped_and_idempotent() {
         let (store, app, tenant) = setup();
         let instance = store.create_instance(app.id, tenant.id, "binding-1", spec()).unwrap();
