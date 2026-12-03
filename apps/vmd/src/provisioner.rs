@@ -95,18 +95,21 @@ pub async fn run(
                     eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
                     let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
                     let pidfile = runtime_root.join(format!("{}.pid", claim.operation.instance_id));
-                    let runtime_stopped = match Runtime::is_running(&pidfile, &qmp_socket) {
-                        Ok(false) => true,
-                        Ok(true) => {
-                            let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
-                            matches!(Runtime::is_running(&pidfile, &qmp_socket), Ok(false))
-                        }
-                        Err(_) => false,
+                    let runtime_record = registry.get(claim.operation.instance_id.0).ok();
+                    let runtime_stopped = match (runtime_record.as_ref(), Runtime::is_running(&pidfile, &qmp_socket)) {
+                        (None, Ok(false)) if !pidfile.exists() && !qmp_socket.exists() => true,
+                        (Some(record), Ok(false))
+                            if !matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) => true,
+                        (Some(_), Ok(false)) | (_, Err(_)) => false,
+                        (Some(_), Ok(true)) => Runtime::force_stop(
+                            &pidfile, &qmp_socket, Duration::from_secs(15),
+                        ).await.is_ok(),
+                        (None, Ok(true)) => false,
                     };
                     if runtime_stopped {
                         let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
-                        if let Ok(record) = registry.get(claim.operation.instance_id.0) {
-                            if matches!(record.status, VmStatus::Starting | VmStatus::Running) {
+                        if let Some(record) = runtime_record {
+                            if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
                                 let _ = registry.transition(
                                     claim.operation.instance_id.0, VmStatus::Failed, Some(error.to_string()),
                                 );
