@@ -1134,6 +1134,41 @@ mod tests {
     }
 
     #[test]
+    fn disk_allocation_reservation_is_durable_unique_and_recoverable() {
+        let (store, app, tenant) = setup();
+        let mut request = spec();
+        request.resources.disk_capacity_bytes = 10_000;
+        let instance = store.create_instance(app.id, tenant.id, "disk-request", request.clone()).unwrap();
+        let image_path = std::env::temp_dir().join(format!("vectolith-disk-base-{}.qcow2", uuid::Uuid::new_v4()));
+        std::fs::write(&image_path, b"base image").unwrap();
+        let image = ManagedImage {
+            reference: request.image_reference.clone(), guest_os: request.guest_os.clone(),
+            format: "qcow2".into(), sha256: sha256_file(&image_path).unwrap(),
+            backing_path: image_path.clone(), virtual_size_bytes: 5_000, enabled: true,
+        };
+        let image = store.register_managed_image(image).unwrap();
+        let overlay = std::env::temp_dir().join(format!("vectolith-overlay-{}.qcow2", uuid::Uuid::new_v4()));
+        let reserved = store.reserve_disk_allocation(instance.id, &image, overlay.clone(), 10_000).unwrap();
+        assert_eq!(reserved.status, DiskAllocationStatus::Reserved);
+        assert_eq!(store.list_incomplete_disk_allocations().unwrap(), vec![reserved.clone()]);
+        assert!(matches!(
+            store.reserve_disk_allocation(instance.id, &image, overlay.clone(), 10_000),
+            Err(TenancyStoreError::DiskAllocationExists)
+        ));
+        let creating = store.transition_disk_allocation(instance.id, DiskAllocationStatus::Creating).unwrap();
+        assert_eq!(creating.status, DiskAllocationStatus::Creating);
+        let allocated = store.transition_disk_allocation(instance.id, DiskAllocationStatus::Allocated).unwrap();
+        assert_eq!(allocated.status, DiskAllocationStatus::Allocated);
+        assert!(store.list_incomplete_disk_allocations().unwrap().is_empty());
+        assert!(matches!(
+            store.transition_disk_allocation(instance.id, DiskAllocationStatus::Failed),
+            Err(TenancyStoreError::InvalidDiskAllocationTransition)
+        ));
+        assert_eq!(store.get_disk_allocation(instance.id).unwrap(), allocated);
+        std::fs::remove_file(image_path).unwrap();
+    }
+
+    #[test]
     fn persists_tenant_scoped_instances_and_idempotency() {
         let (store, app, tenant) = setup();
         let first = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
