@@ -1,3 +1,6 @@
+pub mod tenancy_store;
+pub use tenancy_store::{TenancyStore, TenancyStoreError};
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
