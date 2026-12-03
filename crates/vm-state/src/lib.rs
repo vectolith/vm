@@ -185,6 +185,38 @@ impl Registry {
         Ok(result)
     }
 
+    pub fn update_definition(
+        &self,
+        id: Uuid,
+        config: VmConfig,
+        qmp_socket: PathBuf,
+        pidfile: PathBuf,
+    ) -> Result<VmRecord, RegistryError> {
+        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let mut data = self.load()?;
+        let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
+        if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
+            return Err(RegistryError::InvalidTransition {
+                from: record.status.as_str(),
+                to: "definition_update",
+            });
+        }
+        if config.vm.uuid != id {
+            return Err(RegistryError::InvalidTransition {
+                from: record.status.as_str(),
+                to: "different_uuid",
+            });
+        }
+        record.config = config;
+        record.qmp_socket = qmp_socket;
+        record.pidfile = pidfile;
+        record.updated_at_unix = now_unix();
+        record.last_error = None;
+        let result = record.clone();
+        self.write_data(&data)?;
+        Ok(result)
+    }
+
     pub fn get(&self, id: Uuid) -> Result<VmRecord, RegistryError> {
         self.load()?.vms.get(&id).cloned().ok_or(RegistryError::NotFound(id))
     }
