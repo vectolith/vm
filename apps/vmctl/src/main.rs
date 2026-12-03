@@ -358,20 +358,49 @@ async fn main() -> Result<()> {
                 }
                 match Runtime::qmp_command(&record.qmp_socket, "query-block").await {
                     Ok(response) => {
-                        let blocks = response.get("return").cloned().unwrap_or(serde_json::Value::Null);
-                        println!("  QMP_BLOCK_INVENTORY: {}", serde_json::to_string(&blocks)?);
-                        let expected: Vec<_> = record.attached_disks.values().map(|disk| {
-                            serde_json::json!({
-                                "device_id": disk.device_id,
-                                "node_name": disk.node_name,
-                                "path": disk.path
-                            })
-                        }).collect();
-                        println!("  REGISTRY_ATTACHED_DISKS: {}", serde_json::to_string(&expected)?);
-                        if blocks.is_null() {
-                            println!("  DRIFT: QMP response did not contain a block inventory");
-                        } else {
-                            println!("  NOTE: compare QMP block inventory with registry inventory; query-block fields vary by QEMU version");
+                        match vm_runtime::qmp_inventory::parse_query_block(&response) {
+                            Err(error) => println!("  QMP_INVENTORY_INVALID: {error}"),
+                            Ok(blocks) => {
+                                let mut matched = std::collections::BTreeSet::new();
+                                for expected in record.attached_disks.values() {
+                                    let actual = blocks.iter().find(|block| {
+                                        block.qdev.as_deref() == Some(expected.device_id.as_str())
+                                            || block.device.as_deref() == Some(expected.device_id.as_str())
+                                    });
+                                    match actual {
+                                        None => println!("  DISK_MISSING: {} (registry node {})",
+                                            expected.device_id, expected.node_name),
+                                        Some(actual) => {
+                                            matched.insert(expected.device_id.as_str());
+                                            let node_ok = actual.node_name.as_deref()
+                                                .map(|node| node == expected.node_name)
+                                                .unwrap_or(false);
+                                            let expected_path = expected.path.to_string_lossy();
+                                            let path_ok = actual.file.as_deref()
+                                                .map(|path| path == expected_path.as_ref())
+                                                .unwrap_or(false);
+                                            if !node_ok || !path_ok {
+                                                println!("  DISK_MISMATCH: {} node_match={} path_match={} actual_node={:?} actual_file={:?}",
+                                                    expected.device_id, node_ok, path_ok,
+                                                    actual.node_name, actual.file);
+                                            } else {
+                                                println!("  DISK_MATCH: {}", expected.device_id);
+                                            }
+                                        }
+                                    }
+                                }
+                                for actual in &blocks {
+                                    let identifier = actual.qdev.as_deref().or(actual.device.as_deref());
+                                    if let Some(identifier) = identifier {
+                                        if identifier.starts_with("vectolith_")
+                                            && !record.attached_disks.contains_key(identifier)
+                                        {
+                                            println!("  DISK_UNEXPECTED: {identifier}");
+                                        }
+                                    }
+                                }
+                                println!("  QMP_BLOCK_DEVICE_COUNT: {}", blocks.len());
+                            }
                         }
                     }
                     Err(error) => println!("  QMP_UNAVAILABLE: {error}"),
