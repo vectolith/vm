@@ -546,6 +546,67 @@ impl TenancyStore {
         Ok(changed == 1)
     }
 
+    /// Finalize a provisioning operation and its logical instance atomically.
+    /// Only the current, unexpired lease owner may commit a terminal result.
+    pub fn complete_operation_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        next: InstanceState,
+        error: Option<String>,
+    ) -> Result<Instance, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128
+            || !matches!(next, InstanceState::Ready | InstanceState::Failed)
+            || (next == InstanceState::Failed && error.as_deref().unwrap_or("").trim().is_empty())
+            || (next == InstanceState::Ready && error.is_some()) {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let document: Option<String> = tx.query_row(
+            "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
+             AND status = 'running' AND lease_expires_at_unix > ?3",
+            params![operation_id.to_string(), worker_id, now], |row| row.get(0),
+        ).optional()?;
+        let mut operation: ProvisioningOperation = serde_json::from_str(
+            &document.ok_or(TenancyStoreError::OperationClaimLost)?
+        )?;
+        if operation.kind != "provision_instance" {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let instance_doc: Option<String> = tx.query_row(
+            "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![operation.instance_id.to_string(), operation.application_id.to_string(), operation.tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        let mut instance: Instance = serde_json::from_str(
+            &instance_doc.ok_or(TenancyStoreError::NotFound)?
+        )?;
+        if !valid_instance_transition(instance.state, next) {
+            return Err(TenancyStoreError::InvalidInstanceTransition);
+        }
+        instance.state = next;
+        instance.updated_at_unix = now;
+        operation.status = if next == InstanceState::Ready { OperationStatus::Succeeded } else { OperationStatus::Failed };
+        operation.updated_at_unix = now;
+        operation.error = error;
+        tx.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2 AND application_id = ?3 AND tenant_id = ?4",
+            params![serde_json::to_string(&instance)?, instance.id.to_string(), operation.application_id.to_string(), operation.tenant_id.to_string()],
+        )?;
+        let changed = tx.execute(
+            "UPDATE operations SET status = ?1, document = ?2, lease_owner = NULL,
+             lease_expires_at_unix = 0 WHERE id = ?3 AND status = 'running'
+             AND lease_owner = ?4 AND lease_expires_at_unix > ?5",
+            params![if next == InstanceState::Ready { "succeeded" } else { "failed" },
+                serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now],
+        )?;
+        if changed != 1 { return Err(TenancyStoreError::OperationClaimLost); }
+        tx.commit()?;
+        Ok(instance)
+    }
+
     /// Persist the logical-instance to runtime-VM association.
     /// The binding is immutable: retries with the same value are idempotent.
     pub fn bind_runtime(
@@ -919,6 +980,34 @@ mod tests {
         assert_eq!(second.operation.id, first.operation.id);
         assert_eq!(second.attempt, 2);
         assert_eq!(second.lease_owner, "worker-b");
+    }
+
+    #[test]
+    fn operation_completion_atomically_updates_instance_and_releases_claim() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "complete-operation", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        let ready = store.complete_operation_claim(claim.operation.id, "worker-a", InstanceState::Ready, None).unwrap();
+        assert_eq!(ready.id, instance.id);
+        assert_eq!(ready.state, InstanceState::Ready);
+        let operation = store.get_operation(app.id, tenant.id, claim.operation.id).unwrap();
+        assert_eq!(operation.status, OperationStatus::Succeeded);
+        assert!(store.claim_next_operation("worker-b", 60).unwrap().is_none());
+    }
+
+    #[test]
+    fn expired_operation_claim_cannot_complete_instance() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "expired-completion", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute("UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()]).unwrap();
+        }
+        assert!(matches!(store.complete_operation_claim(claim.operation.id, "worker-a", InstanceState::Ready, None),
+            Err(TenancyStoreError::OperationClaimLost)));
+        assert_eq!(store.get_instance(app.id, tenant.id, instance.id).unwrap().state, InstanceState::Provisioning);
     }
 
     #[test]
