@@ -84,6 +84,9 @@ async fn create_instance(
     headers: HeaderMap,
     Json(request): Json<CreateInstanceRequest>,
 ) -> Result<(StatusCode, Json<CreateInstanceResponse>), (StatusCode, Json<ErrorResponse>)> {
+    if !state.readiness.ready {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, Json(ErrorResponse { error: "service_not_ready" })));
+    }
     let application_id: ApplicationId = authenticate(&headers, &state.tenancy)?;
     if request.external_subject.trim().is_empty() || request.idempotency_key.trim().is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(ErrorResponse { error: "invalid_request" })));
