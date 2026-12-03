@@ -50,6 +50,14 @@ impl VmStatus {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachedDisk {
+    pub device_id: String,
+    pub path: PathBuf,
+    pub node_name: String,
+    pub attached_at_unix: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmRecord {
     pub config: VmConfig,
@@ -59,6 +67,8 @@ pub struct VmRecord {
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub attached_disks: BTreeMap<String, AttachedDisk>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -81,6 +91,10 @@ pub enum RegistryError {
     InvalidTransition { from: &'static str, to: &'static str },
     #[error("registry mutex was poisoned")]
     LockPoisoned,
+    #[error("disk device {0} is already registered")]
+    DeviceAlreadyExists(String),
+    #[error("disk device {0} is not registered")]
+    DeviceNotFound(String),
 }
 
 pub struct Registry {
@@ -156,6 +170,7 @@ impl Registry {
             created_at_unix: now,
             updated_at_unix: now,
             last_error: None,
+            attached_disks: BTreeMap::new(),
         };
         data.vms.insert(id, record.clone());
         self.write_data(&data)?;
@@ -212,6 +227,45 @@ impl Registry {
         record.pidfile = pidfile;
         record.updated_at_unix = now_unix();
         record.last_error = None;
+        let result = record.clone();
+        self.write_data(&data)?;
+        Ok(result)
+    }
+
+    pub fn record_attached_disk(
+        &self,
+        id: Uuid,
+        device_id: String,
+        path: PathBuf,
+        node_name: String,
+    ) -> Result<VmRecord, RegistryError> {
+        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let mut data = self.load()?;
+        let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
+        if record.attached_disks.contains_key(&device_id) {
+            return Err(RegistryError::DeviceAlreadyExists(device_id));
+        }
+        record.attached_disks.insert(device_id.clone(), AttachedDisk {
+            device_id, path, node_name, attached_at_unix: now_unix(),
+        });
+        record.updated_at_unix = now_unix();
+        let result = record.clone();
+        self.write_data(&data)?;
+        Ok(result)
+    }
+
+    pub fn remove_attached_disk(
+        &self,
+        id: Uuid,
+        device_id: &str,
+    ) -> Result<VmRecord, RegistryError> {
+        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let mut data = self.load()?;
+        let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
+        if record.attached_disks.remove(device_id).is_none() {
+            return Err(RegistryError::DeviceNotFound(device_id.to_owned()));
+        }
+        record.updated_at_unix = now_unix();
         let result = record.clone();
         self.write_data(&data)?;
         Ok(result)
