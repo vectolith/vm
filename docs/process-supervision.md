@@ -101,7 +101,20 @@ capacity checks; a symlink, non-regular file, mismatch, or unreadable image is
 not overwritten or removed. An `allocated` entry with a missing target is
 treated as a hard inconsistency rather than silently recreated.
 
-The runtime process identity still relies on pidfile plus `/proc/<pid>/cmdline`
-and QMP socket matching. Persisted process start-time identity, worker integration with delegated
-cgroups, resource-limit recovery, guest-agent readiness, and crash testing on
-a real KVM host remain required before production acceptance.
+The daemon now requires `VECTOLITH_VM_CGROUP_ROOT` to identify a service-owned
+delegated cgroup v2 subtree. Preflight validates that cpu, memory, and pids
+controllers are available and enabled before readiness can be established.
+Each provisioned instance receives a deterministic UUID-named cgroup with a
+memory ceiling equal to its requested memory, a CPU quota equal to its
+requested vCPU count, a 100 ms quota period, and a 4096-process ceiling.
+Provisioning uses `Runtime::start_with_cgroup`, placing the QEMU launcher in
+the cgroup before exec so the daemonized QEMU process inherits membership.
+
+An existing instance cgroup is reused only when it is a real directory and
+contains no processes; a populated cgroup is never reconfigured. This is a
+fail-closed recovery guard, not complete cgroup reconciliation: persisted
+cgroup identity, automatic safe cleanup on deletion, I/O throttling, memory
+event policy, and resource telemetry remain outstanding. The runtime process
+identity still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket
+matching. Guest-agent readiness and crash testing on a real KVM host remain
+required before production acceptance.
