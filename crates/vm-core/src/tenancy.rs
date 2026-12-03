@@ -1,0 +1,314 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use thiserror::Error;
+use uuid::Uuid;
+
+macro_rules! define_id {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+
+        impl $name {
+            pub fn new() -> Self { Self(Uuid::new_v4()) }
+        }
+
+        impl Default for $name {
+            fn default() -> Self { Self::new() }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+define_id!(ApplicationId);
+define_id!(TenantId);
+define_id!(InstanceId);
+define_id!(WorkloadId);
+define_id!(OperationId);
+
+/// Identity of an integrating application registered with the VECTOLITH service.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Application {
+    pub id: ApplicationId,
+    /// Human-readable label; never used as an authorization key.
+    pub name: String,
+    /// Stable, caller-defined identifier for this application registration.
+    pub external_key: String,
+    pub enabled: bool,
+}
+
+/// A tenant is an account/user boundary inside one integrating application.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Tenant {
+    pub id: TenantId,
+    pub application_id: ApplicationId,
+    /// Stable identifier issued by the integrating application.
+    pub external_subject: String,
+    pub enabled: bool,
+}
+
+/// Resource ceilings requested for a tenant instance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResourceProfile {
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub disk_capacity_bytes: u64,
+    /// Maximum number of concurrently running guest processes/tasks is enforced
+    /// separately by the execution service; this is the VM vCPU ceiling.
+}
+
+/// Desired instance configuration. Host paths and QEMU arguments are deliberately
+/// absent: the service resolves those internally.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstanceSpec {
+    pub profile: String,
+    pub resources: ResourceProfile,
+    pub guest_os: String,
+    pub image_reference: String,
+}
+
+/// Ownership and tenancy binding for a VECTOLITH instance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstanceOwnership {
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    /// Opaque idempotency key supplied by the integrating application.
+    pub provisioning_key: String,
+}
+
+/// A durable logical instance identity independent of its host or QEMU process.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Instance {
+    pub id: InstanceId,
+    pub ownership: InstanceOwnership,
+    pub spec: InstanceSpec,
+    pub state: InstanceState,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+}
+
+/// Public lifecycle states for the service-level instance abstraction.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceState {
+    Provisioning,
+    Starting,
+    Ready,
+    Busy,
+    Stopping,
+    Stopped,
+    Recovering,
+    Failed,
+    Deleting,
+    Deleted,
+}
+
+/// Workload identity is separate from tenant ownership. An agent, model, or
+/// application worker receives scoped authorization to use a tenant instance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkloadIdentity {
+    pub id: WorkloadId,
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub kind: WorkloadKind,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadKind {
+    Agent,
+    Model,
+    ApplicationWorker,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum TenancyError {
+    #[error("application name cannot be empty")]
+    EmptyApplicationName,
+    #[error("application external key cannot be empty")]
+    EmptyApplicationKey,
+    #[error("tenant external subject cannot be empty")]
+    EmptyTenantSubject,
+    #[error("workload name cannot be empty")]
+    EmptyWorkloadName,
+    #[error("resource limits must all be positive")]
+    InvalidResources,
+    #[error("instance profile cannot be empty")]
+    EmptyProfile,
+    #[error("guest OS cannot be empty")]
+    EmptyGuestOs,
+    #[error("image reference cannot be empty")]
+    EmptyImageReference,
+    #[error("provisioning idempotency key cannot be empty")]
+    EmptyProvisioningKey,
+    #[error("tenant does not belong to the specified application")]
+    TenantApplicationMismatch,
+    #[error("workload does not belong to the specified application and tenant")]
+    WorkloadScopeMismatch,
+}
+
+impl Application {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.name.trim().is_empty() { return Err(TenancyError::EmptyApplicationName); }
+        if self.external_key.trim().is_empty() { return Err(TenancyError::EmptyApplicationKey); }
+        Ok(())
+    }
+}
+
+impl Tenant {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.external_subject.trim().is_empty() {
+            return Err(TenancyError::EmptyTenantSubject);
+        }
+        Ok(())
+    }
+}
+
+impl WorkloadIdentity {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.name.trim().is_empty() { return Err(TenancyError::EmptyWorkloadName); }
+        Ok(())
+    }
+}
+
+impl InstanceSpec {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.profile.trim().is_empty() { return Err(TenancyError::EmptyProfile); }
+        if self.guest_os.trim().is_empty() { return Err(TenancyError::EmptyGuestOs); }
+        if self.image_reference.trim().is_empty() {
+            return Err(TenancyError::EmptyImageReference);
+        }
+        if self.resources.vcpus == 0
+            || self.resources.memory_mib == 0
+            || self.resources.disk_capacity_bytes == 0
+        {
+            return Err(TenancyError::InvalidResources);
+        }
+        Ok(())
+    }
+}
+
+impl InstanceOwnership {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.provisioning_key.trim().is_empty() {
+            return Err(TenancyError::EmptyProvisioningKey);
+        }
+        Ok(())
+    }
+
+    pub fn validate_tenant(&self, tenant: &Tenant) -> Result<(), TenancyError> {
+        if self.application_id != tenant.application_id || self.tenant_id != tenant.id {
+            return Err(TenancyError::TenantApplicationMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl WorkloadIdentity {
+    pub fn authorize_scope(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+    ) -> Result<(), TenancyError> {
+        if !self.enabled || self.application_id != application_id || self.tenant_id != tenant_id {
+            return Err(TenancyError::WorkloadScopeMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> InstanceSpec {
+        InstanceSpec {
+            profile: "agent-execution".into(),
+            resources: ResourceProfile {
+                vcpus: 2,
+                memory_mib: 2048,
+                disk_capacity_bytes: 20 * 1024 * 1024 * 1024,
+            },
+            guest_os: "linux".into(),
+            image_reference: "image:linux-stable".into(),
+        }
+    }
+
+    #[test]
+    fn validates_application_and_tenant_identity() {
+        let app_id = ApplicationId::new();
+        let tenant = Tenant {
+            id: TenantId::new(),
+            application_id: app_id,
+            external_subject: "account-123".into(),
+            enabled: true,
+        };
+        assert!(tenant.validate().is_ok());
+        let owner = InstanceOwnership {
+            application_id: app_id,
+            tenant_id: tenant.id,
+            provisioning_key: "request-1".into(),
+        };
+        assert!(owner.validate_tenant(&tenant).is_ok());
+    }
+
+    #[test]
+    fn rejects_cross_application_tenant_binding() {
+        let tenant = Tenant {
+            id: TenantId::new(),
+            application_id: ApplicationId::new(),
+            external_subject: "account-123".into(),
+            enabled: true,
+        };
+        let owner = InstanceOwnership {
+            application_id: ApplicationId::new(),
+            tenant_id: tenant.id,
+            provisioning_key: "request-1".into(),
+        };
+        assert_eq!(owner.validate_tenant(&tenant), Err(TenancyError::TenantApplicationMismatch));
+    }
+
+    #[test]
+    fn validates_instance_resource_profile() {
+        assert!(spec().validate().is_ok());
+        let mut invalid = spec();
+        invalid.resources.disk_capacity_bytes = 0;
+        assert_eq!(invalid.validate(), Err(TenancyError::InvalidResources));
+    }
+
+    #[test]
+    fn workload_cannot_cross_tenant_scope_or_use_disabled_identity() {
+        let app = ApplicationId::new();
+        let tenant = TenantId::new();
+        let workload = WorkloadIdentity {
+            id: WorkloadId::new(),
+            application_id: app,
+            tenant_id: tenant,
+            name: "agent".into(),
+            kind: WorkloadKind::Agent,
+            enabled: true,
+        };
+        assert!(workload.authorize_scope(app, tenant).is_ok());
+        assert_eq!(
+            workload.authorize_scope(app, TenantId::new()),
+            Err(TenancyError::WorkloadScopeMismatch)
+        );
+    }
+
+    #[test]
+    fn provisioning_key_must_be_present() {
+        let owner = InstanceOwnership {
+            application_id: ApplicationId::new(),
+            tenant_id: TenantId::new(),
+            provisioning_key: " ".into(),
+        };
+        assert_eq!(owner.validate(), Err(TenancyError::EmptyProvisioningKey));
+    }
+}
