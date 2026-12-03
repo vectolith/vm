@@ -782,6 +782,22 @@ impl TenancyStore {
         if !valid_instance_transition(instance.state, next) {
             return Err(TenancyStoreError::InvalidInstanceTransition);
         }
+        if next == InstanceState::Ready {
+            let runtime_bound: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE instance_id = ?1)",
+                [instance_id.to_string()], |row| row.get(0),
+            )?;
+            let capacity_reserved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM instance_capacity_reservations
+                 WHERE instance_id = ?1 AND compute_active = 1 AND disk_active = 1)",
+                [instance_id.to_string()], |row| row.get(0),
+            )?;
+            if !runtime_bound || !capacity_reserved {
+                return Err(TenancyStoreError::Validation(
+                    "runtime binding and active capacity reservation are required before Ready".into()
+                ));
+            }
+        }
         instance.state = next;
         instance.updated_at_unix = now_unix();
         tx.execute(
