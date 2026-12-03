@@ -7,7 +7,10 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    env, fs::OpenOptions, net::SocketAddr, os::fd::AsRawFd,
+    os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc,
+};
 use tokio::net::TcpListener;
 use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId};
 use vm_runtime::startup::reconcile_before_ready;
@@ -165,6 +168,12 @@ async fn main() -> anyhow::Result<()> {
     let requested_data_dir = configured_path("VECTOLITH_VM_DATA_DIR", "/var/lib/vectolith-vm");
     let data_root = ManagedDiskRoot::open(&requested_data_dir)?;
     let data_dir = data_root.path().to_path_buf();
+    let daemon_lock = OpenOptions::new()
+        .read(true).write(true).create(true).mode(0o600)
+        .open(data_dir.join("daemon.lock"))?;
+    if unsafe { libc::flock(daemon_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        anyhow::bail!("another VECTOLITH VM daemon already holds the data-directory lock");
+    }
     let registry_path = env::var_os("VECTOLITH_VM_REGISTRY")
         .map(PathBuf::from).unwrap_or_else(|| data_dir.join("registry.json"));
     let tenancy_path = env::var_os("VECTOLITH_VM_DATABASE")
