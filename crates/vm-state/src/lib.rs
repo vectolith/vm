@@ -1,5 +1,6 @@
 pub mod tenancy_store;
 pub use tenancy_store::{OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
+pub use vm_core::ManagedImage;
 
 use serde::{Deserialize, Serialize};
 use std::{
