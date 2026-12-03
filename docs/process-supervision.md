@@ -55,10 +55,12 @@ explicitly authorized, and auditable; reconciliation itself is non-destructive.
 
 ## Boundaries
 
-This is a single-host, single-writer supervision foundation. It is not yet a
-system service, multi-user daemon, watchdog, or crash-proof orchestration
-system. Host reboot recovery, process start-time identity, cgroups, resource
-limits, and a dedicated long-running supervisor remain future work.
+The runtime remains a single-host supervision foundation. The `vmd` service
+provides a multi-tenant API and leased provisioning worker, but it is not yet a
+hardened system service or crash-proof orchestration system. Host reboot
+recovery is conservative; persisted process start-time identity, cgroups,
+runtime resource enforcement, and a dedicated long-running supervisor remain
+future work.
 
 ## Service startup readiness
 
