@@ -92,7 +92,7 @@ impl Runtime {
             Err(error) => return Err(error).context("reading QEMU executable identity"),
         };
         let executable_name = executable.file_name().and_then(|name| name.to_str()).unwrap_or("");
-        if !executable_name.starts_with("qemu-system-") {
+        if !executable_name.starts_with("qemu-system-") || executable_name.ends_with(" (deleted)") {
             bail!("PID file executable is not a QEMU system emulator");
         }
         let process_status = fs::read_to_string(format!("{process_root}/status"))
