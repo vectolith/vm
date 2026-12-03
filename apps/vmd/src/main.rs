@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId};
 use vm_runtime::startup::reconcile_before_ready;
 use vm_state::{Registry, TenancyStore, TenancyStoreError};
+use vm_storage::ManagedDiskRoot;
 
 #[derive(Clone)]
 struct ServiceState {
@@ -158,12 +159,18 @@ fn configured_path(variable: &str, default: &str) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let data_dir = configured_path("VECTOLITH_VM_DATA_DIR", "/var/lib/vectolith-vm");
-    std::fs::create_dir_all(&data_dir)?;
+    let requested_data_dir = configured_path("VECTOLITH_VM_DATA_DIR", "/var/lib/vectolith-vm");
+    let data_root = ManagedDiskRoot::open(&requested_data_dir)?;
+    let data_dir = data_root.path().to_path_buf();
     let registry_path = env::var_os("VECTOLITH_VM_REGISTRY")
         .map(PathBuf::from).unwrap_or_else(|| data_dir.join("registry.json"));
     let tenancy_path = env::var_os("VECTOLITH_VM_DATABASE")
         .map(PathBuf::from).unwrap_or_else(|| data_dir.join("tenancy.sqlite3"));
+    for (name, path) in [("registry", &registry_path), ("database", &tenancy_path)] {
+        if !path.is_absolute() || path.parent() != Some(data_dir.as_path()) {
+            anyhow::bail!("{name} path must be an absolute direct child of VECTOLITH_VM_DATA_DIR");
+        }
+    }
 
     let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
