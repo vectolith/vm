@@ -1,5 +1,5 @@
 pub mod tenancy_store;
-pub use tenancy_store::{DiskAllocation, DiskAllocationStatus, OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
+pub use tenancy_store::{CapacityReservation, DiskAllocation, DiskAllocationStatus, HostCapacityLimits, OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
 pub use vm_core::ManagedImage;
 
 use serde::{Deserialize, Serialize};
