@@ -105,3 +105,33 @@ fn read_control(directory: &Path, name: &str) -> Result<String> {
     let path = directory.join(name);
     fs::read_to_string(&path).with_context(|| format!("reading cgroup control {}", path.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_resource_limits() {
+        assert!(CgroupLimits {
+            memory_max_bytes: 0, cpu_quota_micros: 100_000,
+            cpu_period_micros: 100_000, pids_max: 100,
+        }.validate().is_err());
+        assert!(CgroupLimits {
+            memory_max_bytes: 1024, cpu_quota_micros: 200_000,
+            cpu_period_micros: 100_000, pids_max: 100,
+        }.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_non_uuid_instance_paths_before_touching_filesystem() {
+        let result = InstanceCgroup::create(
+            Path::new("/nonexistent"),
+            "../escape",
+            CgroupLimits {
+                memory_max_bytes: 1024, cpu_quota_micros: 100_000,
+                cpu_period_micros: 100_000, pids_max: 100,
+            },
+        );
+        assert!(result.is_err());
+    }
+}
