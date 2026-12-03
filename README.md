@@ -49,6 +49,25 @@ vectolith-vm shutdown /run/user/1000/vectolith/example.sock
 The disk must already exist. Create one with QEMU's disk utility, for example:
 `qemu-img create -f qcow2 /path/to/guest.qcow2 40G`.
 
+## VM registry
+
+The CLI stores VM definitions and lifecycle metadata in a JSON registry.
+By default the registry is written to `$XDG_STATE_HOME/vectolith-vm/registry.json`,
+or `$HOME/.local/state/vectolith-vm/registry.json` when XDG state is not set.
+Override this path with `--registry` on commands that use the registry.
+
+```sh
+vectolith-vm list
+vectolith-vm show 00000000-0000-4000-8000-000000000001
+vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
+vectolith-vm shutdown /run/user/1000/vectolith/example.sock
+```
+
+The registry uses atomic file replacement to reduce the chance of a partially
+written state file. It is currently intended for a single local CLI writer;
+it is not yet a multi-process daemon database. A VM remains in `stopping`
+after a graceful shutdown request until process supervision is implemented.
+
 ## Project status
 
 This repository is an early development foundation, not a production-ready
