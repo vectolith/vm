@@ -39,6 +39,10 @@ pub enum TenancyStoreError {
     InvalidCredential,
     #[error("application is disabled")]
     ApplicationDisabled,
+    #[error("operation lease owner and duration must be valid")]
+    InvalidOperationLease,
+    #[error("operation claim is no longer owned by this worker")]
+    OperationClaimLost,
 }
 
 
@@ -487,6 +491,33 @@ impl TenancyStore {
             lease_expires_at_unix: expires, attempt }))
     }
 
+    /// Extend a running operation's lease only while the caller still owns it
+    /// and the existing lease has not expired. This prevents a stale worker from
+    /// reviving a claim after another worker is eligible to reclaim it.
+    pub fn renew_operation_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        lease_seconds: u64,
+    ) -> Result<u64, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 || lease_seconds == 0 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let expires = now.saturating_add(lease_seconds);
+        let changed = tx.execute(
+            "UPDATE operations SET lease_expires_at_unix = ?1
+             WHERE id = ?2 AND status = 'running' AND lease_owner = ?3
+               AND lease_expires_at_unix > ?4",
+            params![expires, operation_id.to_string(), worker_id, now],
+        )?;
+        if changed != 1 { return Err(TenancyStoreError::OperationClaimLost); }
+        tx.commit()?;
+        Ok(expires)
+    }
+
     /// Release a claim after a worker determines it cannot proceed. The operation
     /// returns to accepted only if the caller still owns the current lease.
     pub fn release_operation_claim(
@@ -886,6 +917,20 @@ mod tests {
         assert_eq!(second.operation.id, first.operation.id);
         assert_eq!(second.attempt, 2);
         assert_eq!(second.lease_owner, "worker-b");
+    }
+
+    #[test]
+    fn operation_lease_renewal_requires_current_unexpired_owner() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "renew-1", spec()).unwrap();
+        let claim = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
+        assert_eq!(claim.operation.instance_id, instance.id);
+        assert!(matches!(
+            store.renew_operation_claim(claim.operation.id, "worker-b", 60),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        let expiry = store.renew_operation_claim(claim.operation.id, "worker-a", 120).unwrap();
+        assert!(expiry >= claim.lease_expires_at_unix);
     }
 
     #[test]
