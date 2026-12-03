@@ -8,6 +8,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
+    os::unix::process::CommandExt,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -29,6 +30,28 @@ impl Default for Runtime {
 
 impl Runtime {
     pub fn start(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<()> {
+        self.start_inner(config, qmp_socket, pidfile, None)
+    }
+
+    /// Start QEMU with cgroup membership established in the child before exec.
+    /// The QEMU daemonized child inherits this membership across fork.
+    pub fn start_with_cgroup(
+        &self,
+        config: &VmConfig,
+        qmp_socket: &Path,
+        pidfile: &Path,
+        cgroup: &crate::cgroup::InstanceCgroup,
+    ) -> Result<()> {
+        self.start_inner(config, qmp_socket, pidfile, Some(cgroup))
+    }
+
+    fn start_inner(
+        &self,
+        config: &VmConfig,
+        qmp_socket: &Path,
+        pidfile: &Path,
+        cgroup: Option<&crate::cgroup::InstanceCgroup>,
+    ) -> Result<()> {
         config.validate_for_initial_backend()?;
         if !Path::new("/dev/kvm").exists() {
             bail!("KVM unavailable: /dev/kvm does not exist");
@@ -57,7 +80,8 @@ impl Runtime {
 
         let drive = format!("file={},format=qcow2,if=virtio", config.storage.disk.display());
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
-        let status = Command::new(&self.qemu_binary)
+        let mut command = Command::new(&self.qemu_binary);
+        command
             .arg("-no-user-config")
             .arg("-name").arg(&config.vm.name)
             .arg("-machine").arg("q35,accel=kvm")
@@ -69,9 +93,29 @@ impl Runtime {
             .arg("-nic").arg("none")
             .arg("-qmp").arg(&qmp)
             .arg("-daemonize")
-            .arg("-pidfile").arg(pidfile)
-            .status()
-            .context("failed to execute QEMU")?;
+            .arg("-pidfile").arg(pidfile);
+        if let Some(cgroup) = cgroup {
+            let control_path = std::ffi::CString::new(
+                cgroup.path().join("cgroup.procs").as_os_str().as_encoded_bytes()
+            )?;
+            unsafe {
+                command.pre_exec(move || {
+                    let fd = libc::open(control_path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+                    let pid = libc::getpid().to_string();
+                    let written = libc::write(fd, pid.as_ptr().cast(), pid.len());
+                    let write_error = if written == pid.len() as isize {
+                        None
+                    } else {
+                        Some(std::io::Error::last_os_error())
+                    };
+                    libc::close(fd);
+                    if let Some(error) = write_error { return Err(error); }
+                    Ok(())
+                });
+            }
+        }
+        let status = command.status().context("failed to execute QEMU")?;
 
         if !status.success() {
             bail!("QEMU exited unsuccessfully");
