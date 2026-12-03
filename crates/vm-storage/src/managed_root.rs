@@ -46,6 +46,11 @@ impl ManagedDiskRoot {
                 "disk root must not grant group or other permissions".into()
             ));
         }
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(StorageError::InvalidMetadata(
+                "disk root must be owned by the daemon effective user".into()
+            ));
+        }
         Ok(Self { path: canonical })
     }
 
