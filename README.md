@@ -5,6 +5,26 @@ The initial execution backend is KVM/QEMU. VECTOLITH owns VM configuration,
 validation, lifecycle orchestration, and management interfaces rather than
 delegating its product architecture to libvirt.
 
+VECTOLITH VM is an application-agnostic virtualization service that provides
+isolated, persistent computing environments to integrating applications.
+Applications can provision instances for their own users and authorize agents,
+models, and application workers to execute tasks inside those environments.
+
+The application account owns the instance assignment; individual models and
+agents are scoped workloads operating within it. VECTOLITH owns provisioning,
+instance identity, lifecycle, resource policy, storage, supervision, and
+integration contracts. Integrators should not need direct access to QEMU,
+QMP, host paths, or privileged host operations.
+
+The native CLI is an administrative and development client, not the product
+boundary. The intended integration surface includes a versioned HTTP API,
+language-specific SDKs, execution interfaces, and asynchronous events. The
+initial execution backend is Linux KVM/QEMU.
+
+See [Product and service architecture](docs/product-and-service-architecture.md)
+for the tenancy model, service boundaries, execution contract, security
+requirements, and implementation sequence.
+
 ## Initial scope
 
 - Linux x86_64 host with KVM available through `/dev/kvm`
