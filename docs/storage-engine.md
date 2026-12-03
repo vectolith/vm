@@ -140,7 +140,8 @@ configured host ceiling fails before overlay creation or QEMU launch.
 
 The daemon derives initial ceilings from available logical CPUs,
 `MemAvailable` in `/proc/meminfo`, and available filesystem bytes on the
-service data volume. CPU/memory reservations are released only after QEMU is
+service data volume, reserving one logical CPU, 1 GiB of memory, and 1 GiB of
+filesystem space for the host and daemon. CPU/memory reservations are released only after QEMU is
 verified stopped. Disk capacity remains reserved until the managed overlay is
 safely removed. The deletion path is not implemented yet, so disk reservations
 are intentionally retained. These are admission reservations, not cgroup
