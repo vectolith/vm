@@ -162,6 +162,10 @@ async fn main() -> Result<()> {
             for record in registry.list()? {
                 let id = record.config.vm.uuid;
                 match record.status {
+                    VmStatus::Starting if Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
+                        registry.transition(id, VmStatus::Running, None)?;
+                        println!("{}: starting -> running", record.config.vm.name);
+                    }
                     VmStatus::Starting if !Runtime::is_running(&record.pidfile, &record.qmp_socket)? => {
                         registry.transition(id, VmStatus::Failed, Some("QEMU process absent during reconciliation".into()))?;
                         println!("{}: starting -> failed", record.config.vm.name);
