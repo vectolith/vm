@@ -94,7 +94,7 @@ are still required before production deployment.
 
 POST /v1/instances provisions a logical instance for an external account belonging to the application identified by the supplied API key. Requests use the x-api-key header and a JSON body containing external_subject, idempotency_key, and spec (an InstanceSpec). The daemon resolves the external subject only within the authenticated application, validates the instance specification through the tenancy store, and returns HTTP 202 with the instance and durable provisioning operation.
 
-The endpoint rejects missing or invalid credentials, empty subject/idempotency values, cross-application tenant lookups, and idempotency-key reuse with a different specification. Request bodies are limited to 64 KiB. API keys must be sent over TLS; the daemon still defaults to loopback and does not itself terminate TLS. Do not expose the listener publicly until TLS termination, network policy, rate limiting, credential bootstrap, and operational controls are deployed.
+The endpoint rejects missing or invalid credentials, empty subject/idempotency values, non-Linux guest requests, cross-application tenant lookups, and idempotency-key reuse with a different specification. Linux x86_64 is the only enabled guest target in this backend. Request bodies are limited to 64 KiB. API keys must be sent over TLS; the daemon still defaults to loopback and does not itself terminate TLS. Do not expose the listener publicly until TLS termination, network policy, rate limiting, credential bootstrap, and operational controls are deployed.
 
 
 ## Tenant-scoped read endpoints
