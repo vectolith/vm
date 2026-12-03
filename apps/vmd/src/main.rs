@@ -1,5 +1,5 @@
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
-use vm_core::{ApplicationId, InstanceSpec};
+use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId};
 use vm_runtime::startup::reconcile_before_ready;
 use vm_state::{Registry, TenancyStore, TenancyStoreError};
 
@@ -84,10 +84,7 @@ async fn create_instance(
     headers: HeaderMap,
     Json(request): Json<CreateInstanceRequest>,
 ) -> Result<(StatusCode, Json<CreateInstanceResponse>), (StatusCode, Json<ErrorResponse>)> {
-    let api_key = headers.get("x-api-key")
-        .and_then(|value| value.to_str().ok())
-        .ok_or((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "missing_api_key" })))?;
-    let application_id: ApplicationId = state.tenancy.authenticate_application(api_key).map_err(api_error)?;
+    let application_id: ApplicationId = authenticate(&headers, &state.tenancy)?;
     if request.external_subject.trim().is_empty() || request.idempotency_key.trim().is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(ErrorResponse { error: "invalid_request" })));
     }
@@ -102,6 +99,52 @@ async fn create_instance(
     ).map_err(api_error)?;
     let operation = state.tenancy.get_instance_operation(application_id, tenant.id, instance.id).map_err(api_error)?;
     Ok((StatusCode::ACCEPTED, Json(CreateInstanceResponse { instance, operation })))
+}
+
+
+fn authenticate(headers: &HeaderMap, tenancy: &TenancyStore) -> Result<ApplicationId, (StatusCode, Json<ErrorResponse>)> {
+    let api_key = headers.get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+        .ok_or((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "missing_api_key" })))?;
+    tenancy.authenticate_application(api_key).map_err(api_error)
+}
+
+async fn get_instance(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, instance_id)): Path<(String, String)>,
+) -> Result<Json<vm_core::Instance>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state.tenancy.get_tenant_by_external_subject(application_id, &external_subject).map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(&instance_id)
+        .map(InstanceId)
+        .map_err(|_| (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "instance_not_found" })))?;
+    let instance = state.tenancy.get_instance(application_id, tenant.id, parsed).map_err(|error| {
+        match error {
+            TenancyStoreError::NotFound => (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "instance_not_found" })),
+            other => api_error(other),
+        }
+    })?;
+    Ok(Json(instance))
+}
+
+async fn get_operation(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, operation_id)): Path<(String, String)>,
+) -> Result<Json<vm_state::ProvisioningOperation>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state.tenancy.get_tenant_by_external_subject(application_id, &external_subject).map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(&operation_id)
+        .map(OperationId)
+        .map_err(|_| (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "operation_not_found" })))?;
+    let operation = state.tenancy.get_operation(application_id, tenant.id, parsed).map_err(|error| {
+        match error {
+            TenancyStoreError::NotFound => (StatusCode::NOT_FOUND, Json(ErrorResponse { error: "operation_not_found" })),
+            other => api_error(other),
+        }
+    })?;
+    Ok(Json(operation))
 }
 
 fn configured_path(variable: &str, default: &str) -> PathBuf {
@@ -133,6 +176,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/v1/instances", post(create_instance))
+        .route("/v1/tenants/{external_subject}/instances/{instance_id}", get(get_instance))
+        .route("/v1/tenants/{external_subject}/operations/{operation_id}", get(get_operation))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state);
 
