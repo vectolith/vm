@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 use vm_core::{InstanceState};
-use vm_state::{Registry, TenancyStore, TenancyStoreError, VmRecord, VmStatus};
+use vm_state::{Registry, TenancyStore, VmRecord, VmStatus};
 
 use crate::Runtime;
 
