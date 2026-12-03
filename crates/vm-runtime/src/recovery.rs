@@ -122,11 +122,11 @@ pub async fn recover_tenant_instances(
         let runtime_item = recover_one(registry, record).await?;
         let refreshed = registry.get(runtime_uuid)
             .context("reading runtime state after reconciliation")?;
-        let desired = logical_recovery_target(instance.state, refreshed.status);
+        let steps = logical_recovery_steps(instance.state, refreshed.status);
 
         let mut logical_state_after = instance.state;
         let mut detail = runtime_item.detail.clone();
-        if let Some(next) = desired {
+        for next in steps {
             match store.transition_instance(
                 binding.application_id,
                 binding.tenant_id,
@@ -137,9 +137,10 @@ pub async fn recover_tenant_instances(
                 Ok(updated) => logical_state_after = updated.state,
                 Err(error) => {
                     detail = Some(format!(
-                        "{}; logical instance transition was not applied: {}",
-                        detail.unwrap_or_default(), error
+                        "{}; logical instance transition to {:?} was not applied: {}",
+                        detail.unwrap_or_default(), next, error
                     ));
+                    break;
                 }
             }
         }
@@ -267,21 +268,23 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 }
 
 
-fn logical_recovery_target(
+fn logical_recovery_steps(
     logical: InstanceState,
     runtime: VmStatus,
-) -> Option<InstanceState> {
+) -> Vec<InstanceState> {
     match runtime {
         VmStatus::Running if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
-            Some(InstanceState::Ready),
+            vec![InstanceState::Ready],
         VmStatus::Stopped if logical == InstanceState::Stopping =>
-            Some(InstanceState::Stopped),
+            vec![InstanceState::Stopped],
+        VmStatus::Failed if logical == InstanceState::Ready =>
+            vec![InstanceState::Recovering, InstanceState::Failed],
         VmStatus::Failed if matches!(
             logical,
-            InstanceState::Provisioning | InstanceState::Starting | InstanceState::Ready
+            InstanceState::Provisioning | InstanceState::Starting
                 | InstanceState::Busy | InstanceState::Recovering
-        ) => Some(InstanceState::Failed),
-        _ => None,
+        ) => vec![InstanceState::Failed],
+        _ => Vec::new(),
     }
 }
 
@@ -292,24 +295,24 @@ mod tests {
     #[test]
     fn logical_recovery_only_applies_safe_lifecycle_repairs() {
         assert_eq!(
-            logical_recovery_target(InstanceState::Starting, VmStatus::Running),
-            Some(InstanceState::Ready)
+            logical_recovery_steps(InstanceState::Starting, VmStatus::Running),
+            vec![InstanceState::Ready]
         );
         assert_eq!(
-            logical_recovery_target(InstanceState::Stopping, VmStatus::Stopped),
-            Some(InstanceState::Stopped)
+            logical_recovery_steps(InstanceState::Stopping, VmStatus::Stopped),
+            vec![InstanceState::Stopped]
         );
         assert_eq!(
-            logical_recovery_target(InstanceState::Ready, VmStatus::Failed),
-            Some(InstanceState::Failed)
+            logical_recovery_steps(InstanceState::Ready, VmStatus::Failed),
+            vec![InstanceState::Recovering, InstanceState::Failed]
         );
         assert_eq!(
-            logical_recovery_target(InstanceState::Deleted, VmStatus::Running),
-            None
+            logical_recovery_steps(InstanceState::Deleted, VmStatus::Running),
+            Vec::<InstanceState>::new()
         );
         assert_eq!(
-            logical_recovery_target(InstanceState::Ready, VmStatus::Running),
-            None
+            logical_recovery_steps(InstanceState::Ready, VmStatus::Running),
+            Vec::<InstanceState>::new()
         );
     }
 
