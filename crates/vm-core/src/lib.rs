@@ -1,3 +1,6 @@
+pub mod tenancy;
+pub use tenancy::{Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec, InstanceState, OperationId, ResourceProfile, Tenant, TenantId, TenancyError, WorkloadId, WorkloadIdentity, WorkloadKind};
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
