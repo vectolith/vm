@@ -344,6 +344,19 @@ impl TenancyStore {
         Ok(image)
     }
 
+    /// Resolve and validate the catalog image selected by an instance request.
+    /// The returned metadata is digest-verified by resolve_managed_image and
+    /// checked against the guest OS and guest-visible disk capacity.
+    pub fn resolve_image_for_instance(
+        &self,
+        spec: &InstanceSpec,
+    ) -> Result<ManagedImage, TenancyStoreError> {
+        let image = self.resolve_managed_image(&spec.image_reference)?;
+        image.validate_for_instance(spec)
+            .map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        Ok(image)
+    }
+
     pub fn list_managed_images(&self) -> Result<Vec<ManagedImage>, TenancyStoreError> {
         let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let mut statement = conn.prepare("SELECT document FROM image_catalog WHERE enabled = 1 ORDER BY reference")?;
