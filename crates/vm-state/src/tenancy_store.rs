@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -130,6 +130,21 @@ pub struct CapacityReservation {
     pub disk_bytes: u64,
     pub compute_active: bool,
     pub disk_active: bool,
+}
+
+/// Durable identity and enforced limits for an instance's delegated cgroup v2 group.
+/// The relative path is always the canonical instance UUID; root_path is the
+/// canonical service-owned delegated subtree selected by the host operator.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CgroupBinding {
+    pub instance_id: InstanceId,
+    pub root_path: std::path::PathBuf,
+    pub relative_path: String,
+    pub memory_max_bytes: u64,
+    pub cpu_quota_micros: u64,
+    pub cpu_period_micros: u64,
+    pub pids_max: u64,
+    pub created_at_unix: u64,
 }
 
 /// Durable journal entry for one instance's writable guest disk.
@@ -1290,6 +1305,91 @@ impl TenancyStore {
         Ok(result)
     }
 
+    /// Persist the cgroup identity under the active provisioning lease before
+    /// QEMU is launched. A binding is immutable once written.
+    pub fn bind_instance_cgroup(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+        root_path: std::path::PathBuf,
+        memory_max_bytes: u64,
+        cpu_quota_micros: u64,
+        cpu_period_micros: u64,
+        pids_max: u64,
+    ) -> Result<CgroupBinding, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128
+            || !root_path.is_absolute() || memory_max_bytes == 0
+            || cpu_quota_micros == 0 || cpu_period_micros == 0 || pids_max == 0
+            || cpu_quota_micros > cpu_period_micros.saturating_mul(1024) {
+            return Err(TenancyStoreError::Validation("invalid cgroup binding identity or limits".into()));
+        }
+        let root_path = root_path.canonicalize()
+            .map_err(|error| TenancyStoreError::Validation(format!("invalid cgroup root: {error}")))?;
+        let relative_path = instance_id.to_string();
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let valid_claim: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running' AND lease_owner = ?3
+             AND lease_expires_at_unix > ?4)",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            |row| row.get(0),
+        )?;
+        if !valid_claim { return Err(TenancyStoreError::OperationClaimLost); }
+        let binding = CgroupBinding { instance_id, root_path, relative_path,
+            memory_max_bytes, cpu_quota_micros, cpu_period_micros, pids_max,
+            created_at_unix: now };
+        let existing: Option<String> = tx.query_row(
+            "SELECT document FROM instance_cgroup_bindings WHERE instance_id = ?1",
+            [instance_id.to_string()], |row| row.get(0),
+        ).optional()?;
+        if let Some(document) = existing {
+            let existing: CgroupBinding = serde_json::from_str(&document)?;
+            if existing.root_path != binding.root_path
+                || existing.relative_path != binding.relative_path
+                || existing.memory_max_bytes != binding.memory_max_bytes
+                || existing.cpu_quota_micros != binding.cpu_quota_micros
+                || existing.cpu_period_micros != binding.cpu_period_micros
+                || existing.pids_max != binding.pids_max {
+                return Err(TenancyStoreError::RuntimeBindingConflict);
+            }
+            tx.commit()?;
+            return Ok(existing);
+        }
+        tx.execute(
+            "INSERT INTO instance_cgroup_bindings (instance_id, root_path, relative_path, document)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![instance_id.to_string(), binding.root_path.to_string_lossy(),
+                binding.relative_path, serde_json::to_string(&binding)?],
+        )?;
+        tx.commit()?;
+        Ok(binding)
+    }
+
+    pub fn get_instance_cgroup(
+        &self, instance_id: InstanceId,
+    ) -> Result<CgroupBinding, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn.query_row(
+            "SELECT document FROM instance_cgroup_bindings WHERE instance_id = ?1",
+            [instance_id.to_string()], |row| row.get(0),
+        ).optional()?;
+        Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
+    }
+
+    pub fn list_instance_cgroups(&self) -> Result<Vec<CgroupBinding>, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT document FROM instance_cgroup_bindings ORDER BY instance_id"
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut bindings = Vec::new();
+        for row in rows { bindings.push(serde_json::from_str(&row?)?); }
+        Ok(bindings)
+    }
+
     pub fn authorize_workload(
         &self,
         application_id: ApplicationId,
@@ -1457,6 +1557,21 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
                AND CAST(json_extract(i.document, '$.spec.resources.memory_mib') AS INTEGER) > 0
                AND CAST(json_extract(i.document, '$.spec.resources.disk_capacity_bytes') AS INTEGER) > 0;
              PRAGMA user_version = 9;
+             COMMIT;"
+        )?;
+    }
+
+    if version < 10 {
+        connection.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE instance_cgroup_bindings (
+                instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id),
+                root_path TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                document TEXT NOT NULL
+             );
+             CREATE INDEX instance_cgroup_root_idx ON instance_cgroup_bindings(root_path);
+             PRAGMA user_version = 10;
              COMMIT;"
         )?;
     }
