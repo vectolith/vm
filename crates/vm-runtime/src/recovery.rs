@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
-use vm_state::{Registry, VmRecord, VmStatus};
+use vm_core::{InstanceState};
+use vm_state::{Registry, TenancyStore, TenancyStoreError, VmRecord, VmStatus};
 
 use crate::Runtime;
 
@@ -39,6 +40,140 @@ impl RecoveryReport {
                 | RecoveryAction::UnexpectedProcess
         )).count()
     }
+}
+
+
+/// Result for one tenant-scoped logical instance and its runtime binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantRecoveryItem {
+    pub application_id: String,
+    pub tenant_id: String,
+    pub instance_id: String,
+    pub runtime_vm_id: String,
+    pub runtime_action: RecoveryAction,
+    pub logical_state_before: InstanceState,
+    pub logical_state_after: InstanceState,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TenantRecoveryReport {
+    pub items: Vec<TenantRecoveryItem>,
+}
+
+impl TenantRecoveryReport {
+    pub fn unresolved(&self) -> usize {
+        self.items.iter().filter(|item| matches!(
+            item.runtime_action,
+            RecoveryAction::ProcessStillStopping
+                | RecoveryAction::ProcessStateUnverified
+                | RecoveryAction::UnexpectedProcess
+        )).count()
+    }
+}
+
+/// Reconcile tenant-level instances through their durable runtime bindings.
+///
+/// Runtime IDs are opaque in the tenancy API and parsed only inside this
+/// implementation. No VM is started or terminated by this operation.
+pub async fn recover_tenant_instances(
+    store: &TenancyStore,
+    registry: &Registry,
+) -> Result<TenantRecoveryReport> {
+    let bindings = store.list_bound_instances()
+        .context("listing tenant instances with runtime bindings")?;
+    let mut report = TenantRecoveryReport::default();
+
+    for (instance, binding) in bindings {
+        let runtime_uuid = match uuid::Uuid::parse_str(&binding.runtime_vm_id) {
+            Ok(id) => id,
+            Err(error) => {
+                report.items.push(TenantRecoveryItem {
+                    application_id: binding.application_id.to_string(),
+                    tenant_id: binding.tenant_id.to_string(),
+                    instance_id: binding.instance_id.to_string(),
+                    runtime_vm_id: binding.runtime_vm_id,
+                    runtime_action: RecoveryAction::ProcessStateUnverified,
+                    logical_state_before: instance.state,
+                    logical_state_after: instance.state,
+                    detail: Some(format!("persisted runtime ID is not a valid runtime UUID: {error}")),
+                });
+                continue;
+            }
+        };
+
+        let record = match registry.get(runtime_uuid) {
+            Ok(record) => record,
+            Err(error) => {
+                report.items.push(TenantRecoveryItem {
+                    application_id: binding.application_id.to_string(),
+                    tenant_id: binding.tenant_id.to_string(),
+                    instance_id: binding.instance_id.to_string(),
+                    runtime_vm_id: binding.runtime_vm_id,
+                    runtime_action: RecoveryAction::ProcessStateUnverified,
+                    logical_state_before: instance.state,
+                    logical_state_after: instance.state,
+                    detail: Some(format!("runtime registry record is unavailable: {error}")),
+                });
+                continue;
+            }
+        };
+
+        let runtime_item = recover_one(registry, record).await?;
+        let refreshed = registry.get(runtime_uuid)
+            .context("reading runtime state after reconciliation")?;
+        let desired = match refreshed.status {
+            VmStatus::Running => match instance.state {
+                InstanceState::Starting | InstanceState::Recovering =>
+                    Some(InstanceState::Ready),
+                _ => None,
+            },
+            VmStatus::Stopped => match instance.state {
+                InstanceState::Stopping => Some(InstanceState::Stopped),
+                _ => None,
+            },
+            VmStatus::Failed => match instance.state {
+                InstanceState::Provisioning | InstanceState::Starting
+                | InstanceState::Ready | InstanceState::Busy
+                | InstanceState::Recovering => Some(InstanceState::Failed),
+                _ => None,
+            },
+            VmStatus::Defined | VmStatus::Stopping => None,
+        };
+
+        let mut logical_state_after = instance.state;
+        let mut detail = runtime_item.detail.clone();
+        if let Some(next) = desired {
+            match store.transition_instance(
+                binding.application_id,
+                binding.tenant_id,
+                binding.instance_id,
+                next,
+                detail.clone(),
+            ) {
+                Ok(updated) => logical_state_after = updated.state,
+                Err(error) => {
+                    detail = Some(format!(
+                        "{}; logical instance transition was not applied: {}",
+                        detail.unwrap_or_default(), error
+                    ));
+                }
+            }
+        }
+
+        report.items.push(TenantRecoveryItem {
+            application_id: binding.application_id.to_string(),
+            tenant_id: binding.tenant_id.to_string(),
+            instance_id: binding.instance_id.to_string(),
+            runtime_vm_id: binding.runtime_vm_id,
+            runtime_action: runtime_item.action,
+            logical_state_before: instance.state,
+            logical_state_after,
+            detail,
+        });
+    }
+
+    Ok(report)
 }
 
 /// Reconcile persisted VM lifecycle state after a service restart.
