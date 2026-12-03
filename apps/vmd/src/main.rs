@@ -1,7 +1,7 @@
 mod provisioner;
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -121,6 +121,33 @@ fn authenticate(headers: &HeaderMap, tenancy: &TenancyStore) -> Result<Applicati
     tenancy.authenticate_application(api_key).map_err(api_error)
 }
 
+#[derive(Deserialize)]
+struct ListInstancesQuery {
+    limit: Option<u32>,
+}
+
+async fn list_instances(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path(external_subject): Path<String>,
+    Query(query): Query<ListInstancesQuery>,
+) -> Result<Json<Vec<vm_core::Instance>>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state.tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, Json(ErrorResponse {
+            error: "invalid_limit",
+        })));
+    }
+    let instances = state.tenancy
+        .list_instances(application_id, tenant.id, limit)
+        .map_err(api_error)?;
+    Ok(Json(instances))
+}
+
 async fn get_instance(
     State(state): State<ServiceState>,
     headers: HeaderMap,
@@ -220,6 +247,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/v1/instances", post(create_instance))
+        .route("/v1/tenants/{external_subject}/instances", get(list_instances))
         .route("/v1/tenants/{external_subject}/instances/{instance_id}", get(get_instance))
         .route("/v1/tenants/{external_subject}/operations/{operation_id}", get(get_operation))
         .layer(DefaultBodyLimit::max(64 * 1024))
