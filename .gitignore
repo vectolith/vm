@@ -1,0 +1,6 @@
+/target
+*.qcow2
+*.raw
+*.sock
+*.pid
+.env
