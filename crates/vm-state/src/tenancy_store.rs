@@ -527,22 +527,23 @@ impl TenancyStore {
     ) -> Result<bool, TenancyStoreError> {
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
         let document: Option<String> = tx.query_row(
             "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
              AND status = 'running' AND lease_expires_at_unix > ?3",
-            params![operation_id.to_string(), worker_id, now_unix()], |row| row.get(0),
+            params![operation_id.to_string(), worker_id, now], |row| row.get(0),
         ).optional()?;
         let Some(document) = document else { tx.commit()?; return Ok(false); };
         let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
         operation.status = OperationStatus::Accepted;
-        operation.updated_at_unix = now_unix();
-        tx.execute(
+        operation.updated_at_unix = now;
+        let changed = tx.execute(
             "UPDATE operations SET status = 'accepted', document = ?1,
              lease_owner = NULL, lease_expires_at_unix = 0 WHERE id = ?2 AND lease_owner = ?3 AND lease_expires_at_unix > ?4",
-            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now_unix()],
+            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now],
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(changed == 1)
     }
 
     /// Persist the logical-instance to runtime-VM association.
