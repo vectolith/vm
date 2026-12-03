@@ -134,6 +134,26 @@ pub async fn run(
                             }
                         }
                     }
+                    if runtime_stopped {
+                        if let Some(root) = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT").map(PathBuf::from) {
+                            match InstanceCgroup::open_existing(&root, &claim.operation.instance_id.to_string()) {
+                                Ok(cgroup) => {
+                                    if let Err(cleanup_error) = cgroup.remove() {
+                                        eprintln!(
+                                            "VECTOLITH VM could not remove empty instance cgroup {}: {cleanup_error:#}",
+                                            claim.operation.instance_id
+                                        );
+                                    }
+                                }
+                                Err(error) if error.downcast_ref::<std::io::Error>()
+                                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
+                                Err(error) => eprintln!(
+                                    "VECTOLITH VM could not safely inspect instance cgroup {}: {error:#}",
+                                    claim.operation.instance_id
+                                ),
+                            }
+                        }
+                    }
                     let release_disk = match tenancy.get_disk_allocation(claim.operation.instance_id) {
                         Ok(allocation) => {
                             if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
