@@ -1379,6 +1379,22 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              );
              CREATE INDEX capacity_compute_active_idx ON instance_capacity_reservations(compute_active);
              CREATE INDEX capacity_disk_active_idx ON instance_capacity_reservations(disk_active);
+             INSERT INTO instance_capacity_reservations
+             (instance_id, vcpus, memory_mib, disk_bytes, compute_active, disk_active)
+             SELECT i.id,
+                    CAST(json_extract(i.document, '$.spec.resources.vcpus') AS INTEGER),
+                    CAST(json_extract(i.document, '$.spec.resources.memory_mib') AS INTEGER),
+                    CAST(json_extract(i.document, '$.spec.resources.disk_capacity_bytes') AS INTEGER),
+                    CASE WHEN json_extract(i.document, '$.state') IN
+                         ('starting', 'ready', 'busy', 'stopping', 'recovering') THEN 1 ELSE 0 END,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM disk_allocations d WHERE d.instance_id = i.id
+                        AND d.status IN ('reserved', 'creating', 'allocated')
+                    ) THEN 1 ELSE 0 END
+             FROM instances i
+             WHERE CAST(json_extract(i.document, '$.spec.resources.vcpus') AS INTEGER) > 0
+               AND CAST(json_extract(i.document, '$.spec.resources.memory_mib') AS INTEGER) > 0
+               AND CAST(json_extract(i.document, '$.spec.resources.disk_capacity_bytes') AS INTEGER) > 0;
              PRAGMA user_version = 9;"
         )?;
     }
