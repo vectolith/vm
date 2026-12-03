@@ -391,6 +391,11 @@ async fn provision_one(
     let instance_cgroup = InstanceCgroup::create(
         &cgroup_root, &instance_id.to_string(), cgroup_limits,
     )?;
+    tenancy.bind_instance_cgroup(
+        operation_id, worker_id, instance_id, cgroup_root.clone(),
+        cgroup_limits.memory_max_bytes, cgroup_limits.cpu_quota_micros,
+        cgroup_limits.cpu_period_micros, cgroup_limits.pids_max,
+    )?;
 
     tenancy.validate_operation_claim(operation_id, worker_id, instance_id)?;
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
