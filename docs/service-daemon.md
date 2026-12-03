@@ -16,8 +16,9 @@ The daemon performs these steps in order:
 
 A reconciliation error aborts startup. An ambiguous recovery result does not
 abort the process, but readiness remains blocked and the readiness endpoint
-returns HTTP 503. No provisioning or workload-execution routes are exposed by
-this initial daemon.
+returns HTTP 503. Tenant API routes are available only after startup recovery
+has completed; readiness remains an operational signal and is not yet checked
+inside every request handler.
 
 ## Configuration
 
