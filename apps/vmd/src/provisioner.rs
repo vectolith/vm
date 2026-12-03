@@ -175,6 +175,7 @@ async fn provision_one(
     tenant_id: vm_core::TenantId,
     instance_id: vm_core::InstanceId,
 ) -> anyhow::Result<()> {
+    tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
     let allocation = ensure_disk_allocation(
