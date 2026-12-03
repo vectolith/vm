@@ -3,7 +3,7 @@ use serde_json::Value;
 use vm_core::InstanceState;
 use vm_state::{Registry, TenancyStore, VmRecord, VmStatus};
 
-use crate::Runtime;
+use crate::{cgroup::{CgroupLimits, InstanceCgroup}, Runtime};
 
 /// Outcome of reconciling one durable VM record with the host process and QMP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,72 @@ pub async fn recover_tenant_instances(
         let runtime_item = recover_one(registry, record).await?;
         let refreshed = registry.get(runtime_uuid)
             .context("reading runtime state after reconciliation")?;
+
+        // A runtime process is not considered tenant-healthy unless its durable
+        // cgroup identity, kernel limits, and process membership can be verified.
+        let cgroup_binding = match store.get_instance_cgroup(binding.instance_id) {
+            Ok(binding) => binding,
+            Err(error) => {
+                report.items.push(TenantRecoveryItem {
+                    application_id: binding.application_id.to_string(),
+                    tenant_id: binding.tenant_id.to_string(),
+                    instance_id: binding.instance_id.to_string(),
+                    runtime_vm_id: binding.runtime_vm_id,
+                    runtime_action: RecoveryAction::ProcessStateUnverified,
+                    logical_state_before: instance.state,
+                    logical_state_after: instance.state,
+                    detail: Some(format!("durable cgroup binding is unavailable: {error}")),
+                });
+                continue;
+            }
+        };
+        let cgroup_check = (|| -> Result<(), String> {
+            if cgroup_binding.instance_id != binding.instance_id
+                || cgroup_binding.relative_path != binding.instance_id.to_string() {
+                return Err("persisted cgroup identity does not match the tenant instance".into());
+            }
+            let cgroup = InstanceCgroup::open_existing(
+                &cgroup_binding.root_path, &cgroup_binding.relative_path,
+            ).map_err(|error| format!("opening persisted instance cgroup failed: {error:#}"))?;
+            let expected = CgroupLimits {
+                memory_max_bytes: cgroup_binding.memory_max_bytes,
+                cpu_quota_micros: cgroup_binding.cpu_quota_micros,
+                cpu_period_micros: cgroup_binding.cpu_period_micros,
+                pids_max: cgroup_binding.pids_max,
+            };
+            let actual = cgroup.limits()
+                .map_err(|error| format!("reading enforced cgroup limits failed: {error:#}"))?;
+            if actual != expected {
+                return Err(format!("kernel cgroup limits differ from durable binding: expected {expected:?}, found {actual:?}"));
+            }
+            if refreshed.status == VmStatus::Running {
+                let pid_text = std::fs::read_to_string(&refreshed.pidfile)
+                    .map_err(|error| format!("reading QEMU pidfile failed: {error}"))?;
+                let pid: u32 = pid_text.trim().parse()
+                    .map_err(|error| format!("QEMU pidfile is invalid: {error}"))?;
+                if !cgroup.contains_pid(pid)
+                    .map_err(|error| format!("checking QEMU cgroup membership failed: {error:#}"))? {
+                    return Err("verified QEMU PID is not present in its persisted instance cgroup".into());
+                }
+            } else if !cgroup.is_empty()
+                .map_err(|error| format!("checking stopped cgroup emptiness failed: {error:#}"))? {
+                return Err("instance cgroup still contains processes while runtime is not verified running".into());
+            }
+            Ok(())
+        })();
+        if let Err(detail) = cgroup_check {
+            report.items.push(TenantRecoveryItem {
+                application_id: binding.application_id.to_string(),
+                tenant_id: binding.tenant_id.to_string(),
+                instance_id: binding.instance_id.to_string(),
+                runtime_vm_id: binding.runtime_vm_id,
+                runtime_action: RecoveryAction::ProcessStateUnverified,
+                logical_state_before: instance.state,
+                logical_state_after: instance.state,
+                detail: Some(format!("cgroup recovery verification failed: {detail}")),
+            });
+            continue;
+        }
         let steps = logical_recovery_steps(instance.state, refreshed.status);
 
         let mut logical_state_after = instance.state;
