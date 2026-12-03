@@ -466,9 +466,29 @@ impl TenancyStore {
             if old_vcpus != vcpus || old_memory != memory_mib || old_disk != disk_bytes {
                 return Err(TenancyStoreError::CapacityReservationConflict);
             }
+            if !compute_active || !disk_active {
+                let (used_vcpus, used_memory, used_disk): (i64, i64, i64) = tx.query_row(
+                    "SELECT COALESCE(SUM(CASE WHEN compute_active = 1 THEN vcpus ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN compute_active = 1 THEN memory_mib ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN disk_active = 1 THEN disk_bytes ELSE 0 END), 0)
+                     FROM instance_capacity_reservations",
+                    [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                if (!compute_active && (used_vcpus as u64 + vcpus as u64 > limits.vcpus as u64
+                    || used_memory as u64 + memory_mib > limits.memory_mib))
+                    || (!disk_active && used_disk as u64 + disk_bytes > limits.disk_bytes) {
+                    return Err(TenancyStoreError::CapacityExceeded);
+                }
+                tx.execute(
+                    "UPDATE instance_capacity_reservations SET compute_active = 1, disk_active = 1
+                     WHERE instance_id = ?1",
+                    [instance_id.to_string()],
+                )?;
+            }
             tx.commit()?;
             return Ok(CapacityReservation {
-                instance_id, vcpus, memory_mib, disk_bytes, compute_active, disk_active,
+                instance_id, vcpus, memory_mib, disk_bytes,
+                compute_active: true, disk_active: true,
             });
         }
 
