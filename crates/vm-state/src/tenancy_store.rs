@@ -1384,6 +1384,33 @@ impl TenancyStore {
         Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
     }
 
+    /// Remove a cgroup binding only while the current provisioning worker
+    /// still owns the operation lease. Callers must first prove the cgroup is
+    /// absent or safely removed from the host; this method only updates metadata.
+    pub fn remove_instance_cgroup_binding(
+        &self, operation_id: OperationId, worker_id: &str, instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let valid_claim: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND status = 'running' AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            |row| row.get(0),
+        )?;
+        if !valid_claim { return Err(TenancyStoreError::OperationClaimLost); }
+        let changed = tx.execute(
+            "DELETE FROM instance_cgroup_bindings WHERE instance_id = ?1",
+            [instance_id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
     pub fn list_instance_cgroups(&self) -> Result<Vec<CgroupBinding>, TenancyStoreError> {
         let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let mut statement = conn.prepare(
