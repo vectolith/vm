@@ -53,13 +53,17 @@ QCOW2 snapshot operations:
 ```sh
 vectolith-vm check-disk /var/lib/vectolith-vm/disks/linux.qcow2
 vectolith-vm snapshot-create /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
+vectolith-vm snapshot-create /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade --registry /path/to/registry.json
 vectolith-vm snapshot-list /var/lib/vectolith-vm/disks/linux.qcow2
 vectolith-vm snapshot-restore /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
 vectolith-vm snapshot-delete /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
 ```
 
-Snapshot creation, restoration, and deletion must only be performed while the
-guest is fully stopped. Restoring a snapshot rewinds the virtual disk contents.
+Snapshot creation, restoration, and deletion require the disk to belong to a
+registered VM and all VMs using that disk to be stopped. The CLI checks both
+registry lifecycle state and the matching QEMU process before mutation. The
+registry path can be supplied with `--registry`; otherwise the default
+registry is used. Restoring a snapshot rewinds the virtual disk contents.
 The current consistency check reports errors; it does not attempt repair.
 Disk hot-attach/detach and external snapshot chains remain future work.
 
