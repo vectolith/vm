@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 use thiserror::Error;
 use vm_core::{
@@ -22,6 +22,8 @@ pub enum TenancyStoreError {
     Disabled,
     #[error("tenant does not belong to the specified application")]
     TenantScopeMismatch,
+    #[error("invalid tenancy record: {0}")]
+    Validation(String),
     #[error("database schema version {0} is not supported")]
     UnsupportedSchema(i64),
     #[error("database mutex was poisoned")]
@@ -58,7 +60,7 @@ impl TenancyStore {
     }
 
     pub fn register_application(&self, app: Application) -> Result<Application, TenancyStoreError> {
-        app.validate().map_err(|_| TenancyStoreError::IdempotencyConflict)?;
+        app.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction()?;
         tx.execute(
@@ -70,7 +72,7 @@ impl TenancyStore {
     }
 
     pub fn register_tenant(&self, tenant: Tenant) -> Result<Tenant, TenancyStoreError> {
-        tenant.validate().map_err(|_| TenancyStoreError::TenantScopeMismatch)?;
+        tenant.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction()?;
         let enabled: Option<i64> = tx.query_row(
@@ -102,7 +104,7 @@ impl TenancyStore {
         provisioning_key: &str,
         spec: InstanceSpec,
     ) -> Result<Instance, TenancyStoreError> {
-        spec.validate().map_err(|_| TenancyStoreError::IdempotencyConflict)?;
+        spec.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         if provisioning_key.trim().is_empty() {
             return Err(TenancyStoreError::IdempotencyConflict);
         }
@@ -159,7 +161,7 @@ impl TenancyStore {
     }
 
     pub fn register_workload(&self, workload: WorkloadIdentity) -> Result<WorkloadIdentity, TenancyStoreError> {
-        workload.validate().map_err(|_| TenancyStoreError::TenantScopeMismatch)?;
+        workload.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction()?;
         let tenant_exists: bool = tx.query_row(
