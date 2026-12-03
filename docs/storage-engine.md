@@ -57,11 +57,23 @@ target parent are canonicalized before the `qemu-img create` invocation, and
 the backing format is explicitly declared as QCOW2. The operation does not
 modify the backing image.
 
-This is a storage primitive, not an image catalog or provisioning API. A
-service-level image resolver must map an approved opaque image reference to a
-service-managed immutable backing image before calling it. Never pass a
-requester's `image_reference` directly as a filesystem path. Image provenance,
-signature/digest verification, immutable catalog management, tenant disk
+The durable image catalog now lives in `vm-state` (schema version 7).
+`ManagedImage` records an opaque reference, guest OS, QCOW2 format, SHA-256,
+canonical backing path, virtual capacity, and enabled state. Registration
+rejects duplicate references, canonicalizes the path, and hashes the backing
+file before persisting the record. Resolution accepts only the opaque
+reference and re-hashes the backing file before returning it; a changed image
+fails closed with a digest-mismatch error. The catalog is global service
+metadata, not tenant-owned data.
+
+This is still not a complete image supply chain. Catalog registration is a
+privileged service operation, not an HTTP endpoint. The operator must verify
+image provenance and inspect QCOW2 metadata before registration; the current
+catalog records the supplied virtual size but does not independently inspect
+that value. File permissions and storage policy must prevent untrusted
+processes from replacing registered backing files. Never pass a requester's
+`image_reference` directly as a filesystem path. Signature verification,
+trusted publisher policy, catalog administration/disable workflow, tenant disk
 allocation, quota reservation, and recovery of interrupted overlay creation
 remain separate requirements; an overlay alone does not make an instance
 bootable or safe to expose to a tenant.
