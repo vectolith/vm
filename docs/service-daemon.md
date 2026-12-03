@@ -9,14 +9,16 @@ The daemon performs these steps in order:
 
 1. Resolve the data directory and state-file paths.
 2. Open the legacy runtime registry and SQLite tenancy store.
-3. Run `vm_runtime::startup::reconcile_before_ready`.
-4. Construct the authenticated tenant API.
-5. Start the provisioning worker only when startup reconciliation is clear.
-6. Bind the HTTP listener and serve liveness, readiness, and tenant-scoped API endpoints.
+3. Preflight the KVM device, QEMU system binary, qemu-img binary, and private disk/runtime directories.
+4. Run `vm_runtime::startup::reconcile_before_ready`.
+5. Construct the authenticated tenant API.
+6. Start the provisioning worker only when host preflight and startup reconciliation are clear.
+7. Bind the HTTP listener and serve liveness, readiness, and tenant-scoped API endpoints.
 
-A reconciliation error aborts startup. An ambiguous recovery result does not
-abort the process, but readiness remains blocked and the readiness endpoint
-returns HTTP 503. The HTTP listener still serves health checks and tenant-scoped
+A reconciliation error aborts startup. A failed host preflight or ambiguous
+recovery result does not abort the process, but readiness remains blocked and
+the readiness endpoint returns HTTP 503. The unresolved count includes one
+host-preflight blocker when host prerequisites are unavailable. The HTTP listener still serves health checks and tenant-scoped
 read endpoints while blocked. Instance creation is rejected with HTTP 503 and
 error code `service_not_ready` until startup recovery has completed without
 unresolved items. Readiness is established once at startup; this is not a live
