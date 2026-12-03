@@ -87,6 +87,8 @@ pub async fn run(
     loop {
         match tenancy.claim_next_operation(&worker_id, LEASE_SECONDS) {
             Ok(Some(claim)) => {
+                let runtime_was_running = registry.get(claim.operation.instance_id.0)
+                    .is_ok_and(|record| record.status == VmStatus::Running);
                 if let Err(error) = provision_with_heartbeat(
                     &tenancy, &registry, &disk_root, &runtime_root,
                     &worker_id, claim.operation.id, claim.operation.application_id,
@@ -96,7 +98,10 @@ pub async fn run(
                     let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
                     let pidfile = runtime_root.join(format!("{}.pid", claim.operation.instance_id));
                     let runtime_record = registry.get(claim.operation.instance_id.0).ok();
-                    let runtime_stopped = match (runtime_record.as_ref(), Runtime::is_running(&pidfile, &qmp_socket)) {
+                    let runtime_stopped = if runtime_was_running {
+                        false
+                    } else {
+                        match (runtime_record.as_ref(), Runtime::is_running(&pidfile, &qmp_socket)) {
                         (None, Ok(false)) if !pidfile.exists() && !qmp_socket.exists() => true,
                         (Some(record), Ok(false))
                             if !matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) => true,
@@ -105,6 +110,7 @@ pub async fn run(
                             &pidfile, &qmp_socket, Duration::from_secs(15),
                         ).await.is_ok(),
                         (None, Ok(true)) => false,
+                        }
                     };
                     if runtime_stopped {
                         let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
