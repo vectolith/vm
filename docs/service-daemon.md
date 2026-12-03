@@ -57,8 +57,10 @@ The daemon implements application API-key authentication, readiness-gated
 tenant-scoped logical instance creation, and tenant-scoped instance/operation
 reads. The tenancy store supports durable, exclusive worker leases for accepted
 provisioning operations, including expiry-based reclaim, owner-checked lease
-renewal, and release only while the current owner's lease remains valid. Stale
-workers cannot renew or release expired claims. No background worker consumes
+renewal, release only while the current owner's lease remains valid, and atomic
+completion that updates the instance and operation together. Completion is
+restricted to the active lease owner and a non-expired claim. Stale workers
+cannot renew, release, or complete expired claims. No background worker consumes
 those claims yet, so provisioning
 is not executed. The daemon also does not expose workload execution, deliver
 events, issue credentials over HTTP, or provide dynamic readiness transitions.
