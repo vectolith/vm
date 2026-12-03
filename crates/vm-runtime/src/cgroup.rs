@@ -219,6 +219,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_back_enforced_limits_and_reports_empty_groups() {
+        let root = std::env::temp_dir().join(format!("vct-cgroup-controls-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = root.join(&id);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("memory.max"), "2097152").unwrap();
+        fs::write(path.join("cpu.max"), "200000 100000").unwrap();
+        fs::write(path.join("pids.max"), "128").unwrap();
+        fs::write(path.join("cgroup.procs"), "").unwrap();
+        let cgroup = InstanceCgroup { path: path.clone() };
+        assert_eq!(cgroup.limits().unwrap(), CgroupLimits {
+            memory_max_bytes: 2_097_152, cpu_quota_micros: 200_000,
+            cpu_period_micros: 100_000, pids_max: 128,
+        });
+        assert!(cgroup.is_empty().unwrap());
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn rejects_non_uuid_instance_paths_before_touching_filesystem() {
         let result = InstanceCgroup::create(
             Path::new("/nonexistent"),
