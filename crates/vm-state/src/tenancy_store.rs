@@ -1869,6 +1869,50 @@ mod tests {
     }
 
     #[test]
+    fn capacity_release_requires_current_operation_lease() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "capacity-lease", spec()).unwrap();
+        store.reserve_instance_capacity(
+            instance.id, 2, 2048, 10_000,
+            HostCapacityLimits { vcpus: 4, memory_mib: 4096, disk_bytes: 20_000 },
+        ).unwrap();
+        let claim = store.claim_next_operation("capacity-owner", 60).unwrap().unwrap();
+
+        assert!(matches!(
+            store.release_compute_capacity_claim(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(matches!(
+            store.release_disk_capacity_claim(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()],
+            ).unwrap();
+        }
+        assert!(matches!(
+            store.release_compute_capacity_claim(claim.operation.id, "capacity-owner", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(matches!(
+            store.release_disk_capacity_claim(claim.operation.id, "capacity-owner", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+
+        let conn = store.connection.lock().unwrap();
+        let (compute_active, disk_active): (bool, bool) = conn.query_row(
+            "SELECT compute_active, disk_active FROM instance_capacity_reservations WHERE instance_id = ?1",
+            [instance.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert!(compute_active && disk_active);
+    }
+
+    #[test]
     fn persists_tenant_scoped_instances_and_idempotency() {
         let (store, app, tenant) = setup();
         let first = store.create_instance(app.id, tenant.id, "request-1", spec()).unwrap();
