@@ -850,6 +850,55 @@ impl TenancyStore {
         Ok(instance)
     }
 
+    /// Move a claimed provisioning instance into Starting. The active
+    /// operation lease is checked in the same transaction as the state update.
+    pub fn transition_instance_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        next: InstanceState,
+    ) -> Result<Instance, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 || next != InstanceState::Starting {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let operation_document: Option<String> = tx.query_row(
+            "SELECT document FROM operations WHERE id = ?1 AND kind = 'provision_instance'
+             AND status = 'running' AND lease_owner = ?2 AND lease_expires_at_unix > ?3",
+            params![operation_id.to_string(), worker_id, now],
+            |row| row.get(0),
+        ).optional()?;
+        let operation: ProvisioningOperation = serde_json::from_str(
+            &operation_document.ok_or(TenancyStoreError::OperationClaimLost)?
+        )?;
+        let instance_document: Option<String> = tx.query_row(
+            "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![operation.instance_id.to_string(), operation.application_id.to_string(), operation.tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        let mut instance: Instance = serde_json::from_str(
+            &instance_document.ok_or(TenancyStoreError::NotFound)?
+        )?;
+        if instance.state == next {
+            tx.commit()?;
+            return Ok(instance);
+        }
+        if !valid_instance_transition(instance.state, next) {
+            return Err(TenancyStoreError::InvalidInstanceTransition);
+        }
+        instance.state = next;
+        instance.updated_at_unix = now;
+        tx.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2 AND application_id = ?3 AND tenant_id = ?4",
+            params![serde_json::to_string(&instance)?, instance.id.to_string(),
+                operation.application_id.to_string(), operation.tenant_id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(instance)
+    }
+
     /// Persist the logical-instance to runtime-VM association.
     /// The binding is immutable: retries with the same value are idempotent.
     pub fn bind_runtime(
