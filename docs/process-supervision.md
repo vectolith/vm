@@ -58,15 +58,13 @@ explicitly authorized, and auditable; reconciliation itself is non-destructive.
 The runtime remains a single-host supervision foundation. The `vmd` service
 provides a multi-tenant API and leased provisioning worker, but it is not yet a
 hardened system service or crash-proof orchestration system. Host reboot recovery is conservative; persisted process start-time identity
-and a dedicated long-running supervisor remain future work. The runtime now
+and a dedicated long-running supervisor remain future work. The runtime
 contains a cgroup v2 controller for CPU quota, memory ceiling, process count,
-usage inspection, and kernel-mediated group termination. Its
-`start_with_cgroup` path attaches QEMU in the child pre-exec phase so the
-daemonized process inherits membership. The provisioning worker has not yet
-been switched to this path: production resource enforcement remains disabled
-until a delegated cgroup root is configured, startup preflight validates its
-controllers, and recovery/cleanup persists and reconciles each instance's
-cgroup identity.
+usage inspection, and kernel-mediated group termination. The daemon requires
+a delegated cgroup root at startup and provisions QEMU through
+`start_with_cgroup`, attaching the launcher in the child pre-exec phase so
+the daemonized process inherits membership. Per-instance cgroup identity and
+limits are persisted and checked during startup recovery.
 
 ## Service startup readiness
 
@@ -114,16 +112,17 @@ and confirms that the QEMU PID appears in that instance's `cgroup.procs`
 before it commits provisioning success.
 
 An existing instance cgroup is reused only when it is a real directory and
-contains no processes; a populated cgroup is never reconfigured. This is a
-fail-closed recovery guard, not complete cgroup reconciliation: persisted
-cgroup identity, automatic safe cleanup on deletion, I/O throttling, memory
-event policy, and resource telemetry remain outstanding. When provisioning fails
-after the runtime is verified stopped, the worker attempts to remove the
-instance cgroup only if it is empty. Populated or otherwise ambiguous cgroups
-are retained for operator/recovery handling rather than recursively deleted. The runtime process
-identity still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket
-matching. Guest-agent readiness and crash testing on a real KVM host remain
-required before production acceptance.
+contains no processes; a populated cgroup is never reconfigured. Normal
+instance stop/delete lifecycle and automated disk reclamation are not yet
+implemented. During failed-provisioning cleanup, compute and disk capacity
+reservations are released only after the runtime is verified stopped, the
+instance cgroup is confirmed absent or successfully removed, and its durable
+cgroup binding is cleared under the active operation lease. Populated,
+unreadable, or otherwise ambiguous cgroups retain their binding and capacity
+reservations for operator/recovery handling. The runtime process identity
+still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket matching.
+Guest-agent readiness and crash testing on a real KVM host remain required
+before production acceptance.
 
 ### Durable cgroup identity (schema v10)
 
