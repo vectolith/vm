@@ -173,6 +173,10 @@ pub enum TenancyError {
     EmptyGuestOs,
     #[error("image reference cannot be empty")]
     EmptyImageReference,
+    #[error("managed image reference is invalid")]
+    InvalidImageReference,
+    #[error("managed image metadata is invalid")]
+    InvalidManagedImage,
     #[error("provisioning idempotency key cannot be empty")]
     EmptyProvisioningKey,
     #[error("tenant does not belong to the specified application")]
