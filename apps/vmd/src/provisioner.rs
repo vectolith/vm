@@ -95,8 +95,16 @@ pub async fn run(
                     eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
                     let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
                     let pidfile = runtime_root.join(format!("{}.pid", claim.operation.instance_id));
-                    if matches!(Runtime::is_running(&pidfile, &qmp_socket), Ok(true)) {
-                        let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+                    let runtime_stopped = match Runtime::is_running(&pidfile, &qmp_socket) {
+                        Ok(false) => true,
+                        Ok(true) => {
+                            let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+                            matches!(Runtime::is_running(&pidfile, &qmp_socket), Ok(false))
+                        }
+                        Err(_) => false,
+                    };
+                    if runtime_stopped {
+                        let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
                         if let Ok(record) = registry.get(claim.operation.instance_id.0) {
                             if matches!(record.status, VmStatus::Starting | VmStatus::Running) {
                                 let _ = registry.transition(
