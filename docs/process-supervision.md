@@ -109,6 +109,9 @@ memory ceiling equal to its requested memory, a CPU quota equal to its
 requested vCPU count, a 100 ms quota period, and a 4096-process ceiling.
 Provisioning uses `Runtime::start_with_cgroup`, placing the QEMU launcher in
 the cgroup before exec so the daemonized QEMU process inherits membership.
+After QMP becomes available, the worker verifies the pidfile process identity
+and confirms that the QEMU PID appears in that instance's `cgroup.procs`
+before it commits provisioning success.
 
 An existing instance cgroup is reused only when it is a real directory and
 contains no processes; a populated cgroup is never reconfigured. This is a
