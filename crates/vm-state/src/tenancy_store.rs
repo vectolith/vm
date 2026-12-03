@@ -655,6 +655,39 @@ mod tests {
     }
 
     #[test]
+    fn runtime_binding_is_durable_scoped_and_idempotent() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "binding-1", spec()).unwrap();
+        let binding = store.bind_runtime(app.id, tenant.id, instance.id, "runtime-vm-001").unwrap();
+        assert_eq!(store.bind_runtime(app.id, tenant.id, instance.id, "runtime-vm-001").unwrap(), binding);
+        assert_eq!(store.get_runtime_binding(app.id, tenant.id, instance.id).unwrap(), binding);
+        let bound = store.list_bound_instances().unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].0.id, instance.id);
+        assert_eq!(bound[0].1.runtime_vm_id, "runtime-vm-001");
+        assert!(matches!(
+            store.bind_runtime(app.id, tenant.id, instance.id, "runtime-vm-002"),
+            Err(TenancyStoreError::RuntimeBindingConflict)
+        ));
+        assert!(matches!(
+            store.get_runtime_binding(ApplicationId::new(), tenant.id, instance.id),
+            Err(TenancyStoreError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn runtime_vm_cannot_be_bound_to_two_instances() {
+        let (store, app, tenant) = setup();
+        let first = store.create_instance(app.id, tenant.id, "binding-a", spec()).unwrap();
+        let second = store.create_instance(app.id, tenant.id, "binding-b", spec()).unwrap();
+        store.bind_runtime(app.id, tenant.id, first.id, "runtime-shared").unwrap();
+        assert!(matches!(
+            store.bind_runtime(app.id, tenant.id, second.id, "runtime-shared"),
+            Err(TenancyStoreError::RuntimeAlreadyBound)
+        ));
+    }
+
+    #[test]
     fn records_and_authorizes_workloads_only_in_their_tenant() {
         let (store, app, tenant) = setup();
         let workload = WorkloadIdentity { id: WorkloadId::new(), application_id: app.id,
