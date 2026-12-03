@@ -869,7 +869,8 @@ impl TenancyStore {
         let now = now_unix();
         let candidate: Option<(String, String)> = tx.query_row(
             "SELECT id, document FROM operations
-             WHERE status = 'accepted' OR (status = 'running' AND lease_expires_at_unix <= ?1)
+             WHERE kind = 'provision_instance'
+               AND (status = 'accepted' OR (status = 'running' AND lease_expires_at_unix <= ?1))
              ORDER BY created_at_unix, rowid LIMIT 1",
             [now], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
