@@ -1684,6 +1684,11 @@ mod tests {
         let first = store.claim_next_operation("worker-a", 60).unwrap().unwrap();
         assert_eq!(first.operation.instance_id, instance.id);
         assert_eq!(first.attempt, 1);
+        assert!(store.validate_operation_claim(first.operation.id, "worker-a", instance.id).is_ok());
+        assert!(matches!(
+            store.validate_operation_claim(first.operation.id, "worker-b", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
         assert!(store.claim_next_operation("worker-b", 60).unwrap().is_none());
         assert!(!store.release_operation_claim(first.operation.id, "worker-b").unwrap());
         assert!(store.release_operation_claim(first.operation.id, "worker-a").unwrap());
