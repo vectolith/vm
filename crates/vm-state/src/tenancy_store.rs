@@ -1413,7 +1413,8 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
 
     if version < 9 {
         connection.execute_batch(
-            "CREATE TABLE instance_capacity_reservations (
+            "BEGIN IMMEDIATE;
+             CREATE TABLE instance_capacity_reservations (
                 instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id),
                 vcpus INTEGER NOT NULL CHECK (vcpus > 0),
                 memory_mib INTEGER NOT NULL CHECK (memory_mib > 0),
@@ -1439,7 +1440,8 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              WHERE CAST(json_extract(i.document, '$.spec.resources.vcpus') AS INTEGER) > 0
                AND CAST(json_extract(i.document, '$.spec.resources.memory_mib') AS INTEGER) > 0
                AND CAST(json_extract(i.document, '$.spec.resources.disk_capacity_bytes') AS INTEGER) > 0;
-             PRAGMA user_version = 9;"
+             PRAGMA user_version = 9;
+             COMMIT;"
         )?;
     }
 
