@@ -1,3 +1,6 @@
+mod managed_root;
+pub use managed_root::ManagedDiskRoot;
+
 use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
