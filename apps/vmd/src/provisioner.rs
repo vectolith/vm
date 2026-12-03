@@ -38,21 +38,23 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
     ManagedDiskRoot::open(data_dir.join("disks"))?;
     ManagedDiskRoot::open(data_dir.join("runtime"))?;
 
-    let vcpus = u32::try_from(std::thread::available_parallelism()?.get())
+    let detected_vcpus = u32::try_from(std::thread::available_parallelism()?.get())
         .map_err(|_| anyhow::anyhow!("host CPU count exceeds supported range"))?;
+    let vcpus = detected_vcpus.saturating_sub(1);
     let memory_line = std::fs::read_to_string("/proc/meminfo")?
         .lines().find(|line| line.starts_with("MemAvailable:"))
         .ok_or_else(|| anyhow::anyhow!("MemAvailable is missing from /proc/meminfo"))?
         .to_owned();
     let memory_kib: u64 = memory_line.split_whitespace().nth(1)
         .ok_or_else(|| anyhow::anyhow!("MemAvailable value is malformed"))?.parse()?;
-    let memory_mib = memory_kib / 1024;
+    let memory_mib = (memory_kib / 1024).saturating_sub(1024);
     let c_path = CString::new(data_dir.as_os_str().as_bytes())?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let disk_bytes = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64);
+    let disk_bytes = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64)
+        .saturating_sub(1024 * 1024 * 1024);
     if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
         anyhow::bail!("host reports no allocatable CPU, memory, or disk capacity");
     }
