@@ -55,9 +55,12 @@ absolute paths, a regular existing backing file, an existing target parent
 directory, and a target that does not already exist. The backing path and
 target parent are canonicalized before the `qemu-img create` invocation, and
 the backing format is explicitly declared as QCOW2. The operation does not
-modify the backing image.
+modify the backing image. The capacity-aware variant
+`create_qcow2_overlay_with_capacity(backing_image, target, capacity_bytes)`
+rejects a capacity smaller than the backing image and verifies the resulting
+overlay's guest-visible virtual size against the requested capacity.
 
-The durable image catalog now lives in `vm-state` (schema version 7).
+The durable image catalog now lives in `vm-state` (introduced in schema version 7; the current tenancy schema is version 8).
 `ManagedImage` records an opaque reference, guest OS, QCOW2 format, SHA-256,
 canonical backing path, virtual capacity, and enabled state. Registration
 rejects duplicate references, canonicalizes the path, and hashes the backing
