@@ -47,6 +47,25 @@ processes. Production deployment requires a supervised daemon, exclusive VM
 ownership/locking, durable operation journals, and runtime reconciliation
 between QMP inventory and the registry.
 
+## Backed instance overlays
+
+The storage crate exposes `create_qcow2_overlay(backing_image, target)` for
+creating a writable QCOW2 overlay over an existing QCOW2 image. It requires
+absolute paths, a regular existing backing file, an existing target parent
+directory, and a target that does not already exist. The backing path and
+target parent are canonicalized before the `qemu-img create` invocation, and
+the backing format is explicitly declared as QCOW2. The operation does not
+modify the backing image.
+
+This is a storage primitive, not an image catalog or provisioning API. A
+service-level image resolver must map an approved opaque image reference to a
+service-managed immutable backing image before calling it. Never pass a
+requester's `image_reference` directly as a filesystem path. Image provenance,
+signature/digest verification, immutable catalog management, tenant disk
+allocation, quota reservation, and recovery of interrupted overlay creation
+remain separate requirements; an overlay alone does not make an instance
+bootable or safe to expose to a tenant.
+
 ## Existing image operations
 
 The storage layer also creates and inspects QCOW2 images, reports virtual and
