@@ -72,6 +72,33 @@ pub struct InstanceSpec {
     pub image_reference: String,
 }
 
+/// A service-managed, immutable guest image available to instance provisioning.
+/// The backing path is internal service metadata and must never be accepted from
+/// an integrating application's request body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManagedImage {
+    pub reference: String,
+    pub guest_os: String,
+    pub format: String,
+    pub sha256: String,
+    pub backing_path: std::path::PathBuf,
+    pub virtual_size_bytes: u64,
+    pub enabled: bool,
+}
+
+impl ManagedImage {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.reference.trim().is_empty() || self.reference.len() > 160
+            || !self.reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+        { return Err(TenancyError::InvalidImageReference); }
+        if self.guest_os.trim().is_empty() || self.format != "qcow2"
+            || self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !self.backing_path.is_absolute() || self.virtual_size_bytes == 0
+        { return Err(TenancyError::InvalidManagedImage); }
+        Ok(())
+    }
+}
+
 /// Ownership and tenancy binding for a VECTOLITH instance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstanceOwnership {
