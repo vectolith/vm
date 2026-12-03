@@ -171,12 +171,14 @@ async fn main() -> anyhow::Result<()> {
     let unresolved = recovery.unresolved();
     let is_ready = recovery.is_ready();
 
-    let worker_tenancy = tenancy.clone();
-    let worker_registry = registry.clone();
-    let worker_data_dir = data_dir.clone();
-    tokio::spawn(async move {
-        provisioner::run(worker_tenancy, worker_registry, worker_data_dir).await;
-    });
+    if is_ready {
+        let worker_tenancy = tenancy.clone();
+        let worker_registry = registry.clone();
+        let worker_data_dir = data_dir.clone();
+        tokio::spawn(async move {
+            provisioner::run(worker_tenancy, worker_registry, worker_data_dir).await;
+        });
+    }
 
     let listen_address: SocketAddr = env::var("VECTOLITH_VM_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned()).parse()?;
