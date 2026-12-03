@@ -54,6 +54,10 @@ enum Commands {
         #[arg(long)]
         registry: Option<PathBuf>,
     },
+    /// Hot-attach an additional QCOW2 disk to a running VM.
+    AttachDisk { qmp_socket: PathBuf, path: PathBuf, device_id: String, #[arg(long)] registry: Option<PathBuf> },
+    /// Request hot-detach of a VirtIO disk from a running VM.
+    DetachDisk { qmp_socket: PathBuf, device_id: String, #[arg(long)] registry: Option<PathBuf> },
     Status { qmp_socket: PathBuf },
     Shutdown {
         qmp_socket: PathBuf,
@@ -211,6 +215,29 @@ async fn main() -> Result<()> {
             }
             registry.transition(vm.vm.uuid, VmStatus::Running, None)?;
             println!("VM launched: {} ({})", vm.vm.name, vm.vm.uuid);
+        }
+        Commands::AttachDisk { qmp_socket, path, device_id, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            if record.status != VmStatus::Running || !Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
+                bail!("disk hot-attach requires a running VM");
+            }
+            vm_storage::inspect(&path)?;
+            Runtime::attach_disk(&qmp_socket, &path, &device_id).await?;
+            println!("Disk attached to {} as {}", record.config.vm.name, device_id);
+        }
+        Commands::DetachDisk { qmp_socket, device_id, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            if record.status != VmStatus::Running || !Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
+                bail!("disk hot-detach requires a running VM");
+            }
+            Runtime::detach_disk(&qmp_socket, &device_id).await?;
+            println!("Disk detach requested for {} device {}", record.config.vm.name, device_id);
         }
         Commands::Status { qmp_socket } => {
             println!("{}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
