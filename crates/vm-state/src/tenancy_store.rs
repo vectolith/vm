@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(reserved.status, DiskAllocationStatus::Reserved);
         assert_eq!(store.list_incomplete_disk_allocations().unwrap(), vec![reserved.clone()]);
         assert!(matches!(
-            store.reserve_disk_allocation(claim.operation.id, "disk-worker", instance.id, &image, overlay.clone(), 10_000),
+            store.reserve_disk_allocation(claim.operation.id, "disk-worker", instance.id, &image.reference, overlay.clone(), 10_000),
             Err(TenancyStoreError::DiskAllocationExists)
         ));
         let creating = store.transition_disk_allocation(claim.operation.id, "disk-worker", instance.id, DiskAllocationStatus::Creating).unwrap();
@@ -1198,6 +1198,36 @@ mod tests {
             Err(TenancyStoreError::InvalidDiskAllocationTransition)
         ));
         assert_eq!(store.get_disk_allocation(instance.id).unwrap(), allocated);
+        std::fs::remove_file(image_path).unwrap();
+    }
+
+    #[test]
+    fn disk_allocation_mutations_reject_non_owner_and_expired_claims() {
+        let (store, app, tenant) = setup();
+        let instance = store.create_instance(app.id, tenant.id, "disk-lease", spec()).unwrap();
+        let image_path = std::env::temp_dir().join(format!("vectolith-disk-lease-{}.qcow2", uuid::Uuid::new_v4()));
+        std::fs::write(&image_path, b"lease test image").unwrap();
+        let image = ManagedImage {
+            reference: "linux-stable".into(), guest_os: "linux".into(), format: "qcow2".into(),
+            sha256: sha256_file(&image_path).unwrap(), backing_path: image_path.clone(),
+            virtual_size_bytes: 5_000, enabled: true,
+        };
+        store.register_managed_image(image).unwrap();
+        let claim = store.claim_next_operation("lease-owner", 60).unwrap().unwrap();
+        let overlay = std::env::temp_dir().join(format!("vectolith-disk-lease-{}.qcow2", uuid::Uuid::new_v4()));
+        assert!(matches!(
+            store.reserve_disk_allocation(claim.operation.id, "intruder", instance.id, "linux-stable", overlay.clone(), 10_000),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute("UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()]).unwrap();
+        }
+        assert!(matches!(
+            store.reserve_disk_allocation(claim.operation.id, "lease-owner", instance.id, "linux-stable", overlay, 10_000),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
         std::fs::remove_file(image_path).unwrap();
     }
 
