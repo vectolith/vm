@@ -23,13 +23,28 @@ enum Commands {
     /// Run a read-only QCOW2 consistency check.
     CheckDisk { path: PathBuf },
     /// Create an internal QCOW2 snapshot (VM must be stopped).
-    SnapshotCreate { path: PathBuf, name: String },
+    SnapshotCreate {
+        path: PathBuf,
+        name: String,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
     /// List internal QCOW2 snapshots.
     SnapshotList { path: PathBuf },
     /// Restore an internal QCOW2 snapshot (VM must be stopped).
-    SnapshotRestore { path: PathBuf, name: String },
+    SnapshotRestore {
+        path: PathBuf,
+        name: String,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
     /// Delete an internal QCOW2 snapshot (VM must be stopped).
-    SnapshotDelete { path: PathBuf, name: String },
+    SnapshotDelete {
+        path: PathBuf,
+        name: String,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
     Start {
         config: PathBuf,
         #[arg(long)]
@@ -75,6 +90,33 @@ fn load_config(path: &PathBuf) -> Result<VmConfig> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("reading {}", path.display()))?;
     Ok(toml::from_str(&raw)?)
+}
+
+fn require_disk_stopped(registry: &Registry, disk: &std::path::Path) -> Result<()> {
+    let disk = fs::canonicalize(disk)
+        .with_context(|| format!("resolving disk path {}", disk.display()))?;
+    let records = registry.list()?;
+    let matches: Vec<_> = records.into_iter().filter(|record| {
+        fs::canonicalize(&record.config.storage.disk)
+            .map(|registered| registered == disk)
+            .unwrap_or(false)
+    }).collect();
+
+    if matches.is_empty() {
+        bail!("disk is not registered to a VM; refusing snapshot mutation");
+    }
+
+    for record in matches {
+        if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
+            bail!("VM {} is {}: snapshot mutation requires a stopped VM",
+                record.config.vm.name, record.status.as_str());
+        }
+        if Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
+            bail!("VM {} still has a matching live QEMU process; refusing snapshot mutation",
+                record.config.vm.name);
+        }
+    }
+    Ok(())
 }
 
 fn begin_start(registry: &Registry, vm: &VmConfig, qmp: PathBuf, pid: PathBuf) -> Result<()> {
