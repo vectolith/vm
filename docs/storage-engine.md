@@ -74,7 +74,7 @@ modify the backing image. The capacity-aware variant
 rejects a capacity smaller than the backing image and verifies the resulting
 overlay's guest-visible virtual size against the requested capacity.
 
-The durable image catalog now lives in `vm-state` (introduced in schema version 7; the current tenancy schema is version 8).
+The durable image catalog now lives in `vm-state` (introduced in schema version 7; the current tenancy schema is version 9).
 `ManagedImage` records an opaque reference, guest OS, QCOW2 format, SHA-256,
 canonical backing path, virtual capacity, and enabled state. Registration
 rejects duplicate references, canonicalizes the path, and hashes the backing
@@ -126,6 +126,26 @@ The journal still does not create overlays, enforce a daemon-private storage
 root, verify target ownership, reconcile interrupted `qemu-img` calls, or
 reserve aggregate host capacity. Those controls remain mandatory before
 provisioning is enabled.
+
+## Aggregate host capacity reservations
+
+Tenancy schema version 9 adds one durable capacity reservation per logical
+instance. Admission is serialized with an SQLite immediate transaction and
+sums active CPU, memory, and virtual-disk reservations across all daemon
+processes sharing the database. An identical retry is idempotent; a different
+resource request for the same instance is rejected. A request exceeding any
+configured host ceiling fails before overlay creation or QEMU launch.
+
+The daemon derives initial ceilings from available logical CPUs,
+`MemAvailable` in `/proc/meminfo`, and available filesystem bytes on the
+service data volume. CPU/memory reservations are released only after QEMU is
+verified stopped. Disk capacity remains reserved until the managed overlay is
+safely removed. The deletion path is not implemented yet, so disk reservations
+are intentionally retained. These are admission reservations, not cgroup
+enforcement: they are not yet aware of container/cgroup memory limits, CPU
+quotas, external host workloads, or storage growth beyond the requested virtual
+capacity. Operators must treat the values as a conservative single-host
+admission ceiling, not as complete resource isolation.
 
 ## Existing image operations
 
