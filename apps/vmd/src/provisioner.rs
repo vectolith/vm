@@ -176,7 +176,14 @@ pub async fn run(
                         }
                     }
                     if runtime_stopped && cgroup_cleanup_verified {
-                        let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
+                        if let Err(release_error) = tenancy.release_compute_capacity_claim(
+                            claim.operation.id, &worker_id, claim.operation.instance_id,
+                        ) {
+                            eprintln!(
+                                "VECTOLITH VM retained compute capacity for {} because lease-guarded release failed: {release_error}",
+                                claim.operation.instance_id
+                            );
+                        }
                     }
                     let release_disk = match tenancy.get_disk_allocation(claim.operation.instance_id) {
                         Ok(allocation) => {
@@ -195,7 +202,14 @@ pub async fn run(
                         Err(_) => false,
                     };
                     if runtime_stopped && cgroup_cleanup_verified && release_disk {
-                        let _ = tenancy.release_disk_capacity(claim.operation.instance_id);
+                        if let Err(release_error) = tenancy.release_disk_capacity_claim(
+                            claim.operation.id, &worker_id, claim.operation.instance_id,
+                        ) {
+                            eprintln!(
+                                "VECTOLITH VM retained disk capacity for {} because lease-guarded release failed: {release_error}",
+                                claim.operation.instance_id
+                            );
+                        }
                     }
                     let _ = tenancy.complete_operation_claim(
                         claim.operation.id, &worker_id, InstanceState::Failed,
