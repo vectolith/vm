@@ -393,7 +393,7 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
                 document TEXT NOT NULL,
                 FOREIGN KEY(tenant_id, application_id) REFERENCES tenants(id, application_id)
              );
-             CREATE INDEX operations_instance_idx ON operations(instance_id, rowid);
+             CREATE INDEX operations_instance_idx ON operations(instance_id);
              PRAGMA user_version = 2;"
         )?;
     }
