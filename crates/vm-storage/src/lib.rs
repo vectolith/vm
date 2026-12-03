@@ -260,6 +260,28 @@ mod tests {
     }
 
     #[test]
+    fn overlay_rejects_relative_paths_before_invoking_qemu_img() {
+        assert!(matches!(
+            create_qcow2_overlay(Path::new("relative-base.qcow2"), Path::new("/tmp/overlay.qcow2")),
+            Err(StorageError::RelativePath)
+        ));
+        assert!(matches!(
+            create_qcow2_overlay(Path::new("/tmp/base.qcow2"), Path::new("relative-overlay.qcow2")),
+            Err(StorageError::RelativePath)
+        ));
+    }
+
+    #[test]
+    fn overlay_rejects_missing_backing_image_before_invoking_qemu_img() {
+        let missing = std::env::temp_dir().join(format!("vectolith-missing-base-{}.qcow2", std::process::id()));
+        let target = std::env::temp_dir().join(format!("vectolith-overlay-{}.qcow2", std::process::id()));
+        assert!(matches!(
+            create_qcow2_overlay(&missing, &target),
+            Err(StorageError::InvalidMetadata(_))
+        ));
+    }
+
+    #[test]
     fn validates_snapshot_names_without_external_commands() {
         assert!(validate_snapshot_name("before-upgrade_01").is_ok());
         assert!(matches!(validate_snapshot_name(""), Err(StorageError::InvalidSnapshotName)));
