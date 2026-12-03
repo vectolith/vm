@@ -16,6 +16,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     Validate { config: PathBuf },
+    /// Create a new QCOW2 virtual disk (size in GiB).
+    CreateDisk { path: PathBuf, size_gib: u64 },
+    /// Inspect a QCOW2 virtual disk.
+    InspectDisk { path: PathBuf },
     Start {
         config: PathBuf,
         #[arg(long)]
@@ -87,6 +91,21 @@ async fn main() -> Result<()> {
     let runtime = Runtime::default();
 
     match cli.command {
+        Commands::CreateDisk { path, size_gib } => {
+            let bytes = size_gib.checked_mul(1024_u64.pow(3))
+                .context("disk size in GiB overflows the supported byte range")?;
+            let info = vm_storage::create_qcow2(&path, bytes)?;
+            println!("Created {} ({} GiB virtual)", info.path.display(), info.virtual_size_bytes / 1024_u64.pow(3));
+        }
+        Commands::InspectDisk { path } => {
+            let info = vm_storage::inspect(&path)?;
+            println!("Path: {}", info.path.display());
+            println!("Format: {}", info.format);
+            println!("Virtual size: {} bytes", info.virtual_size_bytes);
+            if let Some(actual) = info.actual_size_bytes {
+                println!("Actual size: {} bytes", actual);
+            }
+        }
         Commands::Validate { config } => {
             let vm = load_config(&config)?;
             vm.validate_for_initial_backend()?;
