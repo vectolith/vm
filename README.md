@@ -48,6 +48,8 @@ vectolith-vm shutdown /run/user/1000/vectolith/example.sock --timeout-secs 120
 vectolith-vm force-stop /run/user/1000/vectolith/example.sock
 # Reconcile registry state with live QEMU processes:
 vectolith-vm reconcile
+# Explicit forced power-off (not a guest OS shutdown):
+vectolith-vm force-stop /run/user/1000/vectolith/example.sock --timeout-secs 15
 ```
 
 The disk must already exist. Create one with QEMU's disk utility, for example:
@@ -66,6 +68,11 @@ vectolith-vm show 00000000-0000-4000-8000-000000000001
 vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm shutdown /run/user/1000/vectolith/example.sock
 ```
+
+The runtime verifies the QEMU PID against its process command line and the
+VM's exact QMP socket before treating it as live. Graceful shutdown requests
+guest OS power-down and waits for the QEMU process to exit. The explicit
+`force-stop` command uses QMP `quit` and can cause guest data loss.
 
 The registry uses atomic file replacement to reduce the chance of a partially
 written state file. It is currently intended for a single local CLI writer;
