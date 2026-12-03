@@ -133,7 +133,7 @@ fn ensure_disk_allocation(
         Err(error) => return Err(error.into()),
     };
 
-    match allocation.status {
+    match allocation.status.clone() {
         DiskAllocationStatus::Failed => anyhow::bail!("disk allocation is marked failed and requires operator review"),
         DiskAllocationStatus::Allocated => {
             if !target_exists {
@@ -181,9 +181,13 @@ async fn provision_one(
         tenancy, disk_root, operation_id, worker_id, instance_id,
         &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
     )?;
-    tenancy.transition_instance(
-        application_id, tenant_id, instance_id, InstanceState::Starting, None,
-    )?;
+    if instance.state == InstanceState::Provisioning {
+        tenancy.transition_instance(
+            application_id, tenant_id, instance_id, InstanceState::Starting, None,
+        )?;
+    } else if instance.state != InstanceState::Starting {
+        anyhow::bail!("instance state {:?} cannot enter provisioning recovery", instance.state);
+    }
 
     let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
         .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
@@ -206,14 +210,35 @@ async fn provision_one(
             machine: "q35".into(),
             acceleration: "kvm".into(),
         },
-        storage: StorageConfig { disk: overlay, format: "qcow2".into() },
+        storage: StorageConfig { disk: allocation.overlay_path.clone(), format: "qcow2".into() },
         firmware: FirmwareConfig { kind: "bios".into(), secure_boot: false },
     };
     config.validate_for_initial_backend()?;
 
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
-    registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
+    match registry.get(instance_id.0) {
+        Ok(record) if record.status == VmStatus::Running => {
+            if !Runtime::is_running(&pidfile, &qmp_socket)? {
+                anyhow::bail!("runtime registry says the instance is running but its QEMU process is absent");
+            }
+            let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
+            let guest_status = status.pointer("/return/status").and_then(serde_json::Value::as_str);
+            if !matches!(guest_status, Some("running" | "paused")) {
+                anyhow::bail!("existing QEMU process is not in a verified running state: {status}");
+            }
+            tenancy.bind_runtime(application_id, tenant_id, instance_id, &instance_id.to_string())?;
+            tenancy.complete_operation_claim(operation_id, worker_id, InstanceState::Ready, None)?;
+            return Ok(());
+        }
+        Ok(record) if matches!(record.status, VmStatus::Failed | VmStatus::Stopped | VmStatus::Defined) => {
+            registry.update_definition(instance_id.0, config.clone(), qmp_socket.clone(), pidfile.clone())?;
+        }
+        Ok(record) => anyhow::bail!("runtime record is in non-recoverable provisioning state: {}", record.status.as_str()),
+        Err(_) => {
+            registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
+        }
+    }
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
 
     Runtime::default().start(&config, &qmp_socket, &pidfile)?;
