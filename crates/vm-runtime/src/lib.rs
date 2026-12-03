@@ -175,6 +175,79 @@ impl Runtime {
         }
     }
 
+
+    async fn qmp_execute(
+        socket: &Path,
+        command: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        if !matches!(command, "query-status" | "system_powerdown" | "quit" |
+            "blockdev-add" | "blockdev-del" | "device_add" | "device_del") {
+            bail!("QMP command is not permitted by the runtime: {command}");
+        }
+        let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.context("reading QMP greeting")?;
+        line.clear();
+        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\"}\n").await?;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during capability negotiation"); }
+            let value: serde_json::Value = serde_json::from_str(&line)?;
+            if value.get("error").is_some() { bail!("QMP negotiation error: {value}"); }
+            if value.get("return").is_some() { break; }
+        }
+        let request = serde_json::json!({"execute": command, "arguments": arguments}).to_string() + "\n";
+        reader.get_mut().write_all(request.as_bytes()).await?;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed before command response"); }
+            let value: serde_json::Value = serde_json::from_str(&line)?;
+            if value.get("error").is_some() { bail!("QMP command error: {value}"); }
+            if value.get("return").is_some() { return Ok(value); }
+        }
+    }
+
+    fn validate_device_id(value: &str) -> Result<()> {
+        if value.is_empty() || value.len() > 48 ||
+            !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            bail!("device ID must be 1-48 ASCII letters, digits, '-' or '_'");
+        }
+        Ok(())
+    }
+
+    /// Attach an additional QCOW2 disk to a running VM using QMP.
+    pub async fn attach_disk(socket: &Path, disk: &Path, device_id: &str) -> Result<()> {
+        Self::validate_device_id(device_id)?;
+        if !disk.is_absolute() || !disk.is_file() { bail!("attached disk must be an existing absolute path"); }
+        let canonical = fs::canonicalize(disk)?;
+        let node = format!("node_{device_id}");
+        Self::qmp_execute(socket, "blockdev-add", serde_json::json!({
+            "node-name": node,
+            "driver": "qcow2",
+            "file": {"driver": "file", "filename": canonical}
+        })).await?;
+        if let Err(error) = Self::qmp_execute(socket, "device_add", serde_json::json!({
+            "driver": "virtio-blk-pci",
+            "drive": node,
+            "id": device_id
+        })).await {
+            let _ = Self::qmp_execute(socket, "blockdev-del", serde_json::json!({"node-name": node})).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Request removal of an attached VirtIO disk. QEMU completes device
+    /// removal asynchronously; the caller must wait for DEVICE_DELETED before
+    /// considering the device fully detached.
+    pub async fn detach_disk(socket: &Path, device_id: &str) -> Result<()> {
+        Self::validate_device_id(device_id)?;
+        Self::qmp_execute(socket, "device_del", serde_json::json!({"id": device_id})).await?;
+        Ok(())
+    }
+
     /// Ask the guest OS to shut down, then verify that the matching QEMU
     /// process exits. A timeout leaves the VM in a recoverable stopping state.
     pub async fn graceful_shutdown(
