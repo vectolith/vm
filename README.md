@@ -43,7 +43,11 @@ Edit `configs/linux.toml` for your host paths, then:
 vectolith-vm validate configs/linux.toml
 vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm status /run/user/1000/vectolith/example.sock
-vectolith-vm shutdown /run/user/1000/vectolith/example.sock
+vectolith-vm shutdown /run/user/1000/vectolith/example.sock --timeout-secs 120
+# Explicit forced power-off (not a guest OS shutdown):
+vectolith-vm force-stop /run/user/1000/vectolith/example.sock
+# Reconcile registry state with live QEMU processes:
+vectolith-vm reconcile
 ```
 
 The disk must already exist. Create one with QEMU's disk utility, for example:
