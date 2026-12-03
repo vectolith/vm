@@ -528,8 +528,9 @@ impl TenancyStore {
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let document: Option<String> = tx.query_row(
-            "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2 AND status = 'running'",
-            params![operation_id.to_string(), worker_id], |row| row.get(0),
+            "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
+             AND status = 'running' AND lease_expires_at_unix > ?3",
+            params![operation_id.to_string(), worker_id, now_unix()], |row| row.get(0),
         ).optional()?;
         let Some(document) = document else { tx.commit()?; return Ok(false); };
         let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
@@ -537,8 +538,8 @@ impl TenancyStore {
         operation.updated_at_unix = now_unix();
         tx.execute(
             "UPDATE operations SET status = 'accepted', document = ?1,
-             lease_owner = NULL, lease_expires_at_unix = 0 WHERE id = ?2 AND lease_owner = ?3",
-            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id],
+             lease_owner = NULL, lease_expires_at_unix = 0 WHERE id = ?2 AND lease_owner = ?3 AND lease_expires_at_unix > ?4",
+            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now_unix()],
         )?;
         tx.commit()?;
         Ok(true)
