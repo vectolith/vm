@@ -21,10 +21,14 @@ pub async fn run(
     let worker_id = format!("vmd-{}", std::process::id());
     let disk_root_path = data_dir.join("disks");
     let runtime_root = data_dir.join("runtime");
-    if let Err(error) = std::fs::create_dir_all(&runtime_root) {
-        eprintln!("VECTOLITH VM provisioner cannot create runtime directory: {error}");
-        return;
-    }
+    let runtime_root_guard = match ManagedDiskRoot::open(&runtime_root) {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("VECTOLITH VM provisioner rejected runtime directory: {error}");
+            return;
+        }
+    };
+    let _runtime_root_guard = runtime_root_guard;
     let disk_root = match ManagedDiskRoot::open(&disk_root_path) {
         Ok(root) => root,
         Err(error) => {
@@ -42,6 +46,14 @@ pub async fn run(
                     claim.operation.tenant_id, claim.operation.instance_id,
                 ).await {
                     eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
+                    if let Ok(allocation) = tenancy.get_disk_allocation(claim.operation.instance_id) {
+                        if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
+                            let _ = tenancy.transition_disk_allocation(
+                                claim.operation.id, &worker_id, claim.operation.instance_id,
+                                DiskAllocationStatus::Failed,
+                            );
+                        }
+                    }
                     let _ = tenancy.complete_operation_claim(
                         claim.operation.id, &worker_id, InstanceState::Failed,
                         Some(error.to_string()),
