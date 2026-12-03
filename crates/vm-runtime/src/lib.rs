@@ -57,8 +57,10 @@ impl Runtime {
         let drive = format!("file={},format=qcow2,if=virtio", config.storage.disk.display());
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
         let status = Command::new(&self.qemu_binary)
+            .arg("-no-user-config")
             .arg("-name").arg(&config.vm.name)
             .arg("-machine").arg("q35,accel=kvm")
+            .arg("-display").arg("none")
             .arg("-cpu").arg("host")
             .arg("-smp").arg(config.hardware.cpus.to_string())
             .arg("-m").arg(config.hardware.memory_mb.to_string())
