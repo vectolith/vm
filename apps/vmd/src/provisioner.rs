@@ -7,7 +7,7 @@ use vm_core::{
     FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, InstanceState,
     StorageConfig, VmConfig, VmIdentity,
 };
-use vm_runtime::Runtime;
+use vm_runtime::{cgroup::{validate_delegated_root, CgroupLimits, InstanceCgroup}, Runtime};
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
     TenancyStoreError, VmStatus,
@@ -20,6 +20,11 @@ const WORKER_POLL: Duration = Duration::from_secs(2);
 /// Verify host prerequisites and create private service directories before
 /// the daemon advertises provisioning readiness.
 pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimits> {
+    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT must point to a delegated cgroup v2 subtree"))?;
+    validate_delegated_root(&cgroup_root)
+        .context("validating delegated cgroup v2 resource controllers")?;
     let kvm_metadata = std::fs::metadata("/dev/kvm")
         .map_err(|error| anyhow::anyhow!("KVM device is unavailable: {error}"))?;
     if !kvm_metadata.file_type().is_char_device() {
@@ -323,6 +328,26 @@ async fn provision_one(
     };
     config.validate_for_initial_backend()?;
 
+    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT is not configured"))?;
+    let cgroup_root = validate_delegated_root(&cgroup_root)?;
+    let memory_max_bytes = instance.spec.resources.memory_mib
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| anyhow::anyhow!("requested memory overflows cgroup byte limit"))?;
+    let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
+        .checked_mul(100_000)
+        .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
+    let cgroup_limits = CgroupLimits {
+        memory_max_bytes,
+        cpu_quota_micros,
+        cpu_period_micros: 100_000,
+        pids_max: 4096,
+    };
+    let instance_cgroup = InstanceCgroup::create(
+        &cgroup_root, &instance_id.to_string(), cgroup_limits,
+    )?;
+
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
     match registry.get(instance_id.0) {
@@ -352,8 +377,11 @@ async fn provision_one(
     let start_config = config.clone();
     let start_qmp = qmp_socket.clone();
     let start_pid = pidfile.clone();
+    let start_cgroup = instance_cgroup.clone();
     tokio::task::spawn_blocking(move || {
-        Runtime::default().start(&start_config, &start_qmp, &start_pid)
+        Runtime::default().start_with_cgroup(
+            &start_config, &start_qmp, &start_pid, &start_cgroup,
+        )
     }).await??;
     Runtime::wait_for_socket(&qmp_socket, 100).await?;
     let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
