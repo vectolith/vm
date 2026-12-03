@@ -174,20 +174,23 @@ async fn main() -> anyhow::Result<()> {
 
     let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
-    let preflight_error = provisioner::preflight(&data_dir).err();
-    if let Some(error) = &preflight_error {
-        eprintln!("VECTOLITH VM host preflight failed: {error:#}");
-    }
+    let host_capacity = match provisioner::preflight(&data_dir) {
+        Ok(capacity) => Some(capacity),
+        Err(error) => {
+            eprintln!("VECTOLITH VM host preflight failed: {error:#}");
+            None
+        }
+    };
     let recovery = reconcile_before_ready(&registry, &tenancy).await?;
-    let unresolved = recovery.unresolved() + usize::from(preflight_error.is_some());
-    let is_ready = recovery.is_ready() && preflight_error.is_none();
+    let unresolved = recovery.unresolved() + usize::from(host_capacity.is_none());
+    let is_ready = recovery.is_ready() && host_capacity.is_some();
 
-    if is_ready {
+    if let Some(capacity) = host_capacity.filter(|_| is_ready) {
         let worker_tenancy = tenancy.clone();
         let worker_registry = registry.clone();
         let worker_data_dir = data_dir.clone();
         tokio::spawn(async move {
-            provisioner::run(worker_tenancy, worker_registry, worker_data_dir).await;
+            provisioner::run(worker_tenancy, worker_registry, worker_data_dir, capacity).await;
         });
     }
 
