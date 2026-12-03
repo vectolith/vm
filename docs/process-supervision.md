@@ -57,10 +57,16 @@ explicitly authorized, and auditable; reconciliation itself is non-destructive.
 
 The runtime remains a single-host supervision foundation. The `vmd` service
 provides a multi-tenant API and leased provisioning worker, but it is not yet a
-hardened system service or crash-proof orchestration system. Host reboot
-recovery is conservative; persisted process start-time identity, cgroups,
-runtime resource enforcement, and a dedicated long-running supervisor remain
-future work.
+hardened system service or crash-proof orchestration system. Host reboot recovery is conservative; persisted process start-time identity
+and a dedicated long-running supervisor remain future work. The runtime now
+contains a cgroup v2 controller for CPU quota, memory ceiling, process count,
+usage inspection, and kernel-mediated group termination. Its
+`start_with_cgroup` path attaches QEMU in the child pre-exec phase so the
+daemonized process inherits membership. The provisioning worker has not yet
+been switched to this path: production resource enforcement remains disabled
+until a delegated cgroup root is configured, startup preflight validates its
+controllers, and recovery/cleanup persists and reconciles each instance's
+cgroup identity.
 
 ## Service startup readiness
 
@@ -96,6 +102,6 @@ not overwritten or removed. An `allocated` entry with a missing target is
 treated as a hard inconsistency rather than silently recreated.
 
 The runtime process identity still relies on pidfile plus `/proc/<pid>/cmdline`
-and QMP socket matching. Process start-time/executable/UID identity, cgroups,
-resource limits, guest-agent readiness, and crash testing on a real KVM host
-remain required before production acceptance.
+and QMP socket matching. Persisted process start-time identity, worker integration with delegated
+cgroups, resource-limit recovery, guest-agent readiness, and crash testing on
+a real KVM host remain required before production acceptance.
