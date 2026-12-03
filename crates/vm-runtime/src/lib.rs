@@ -1,3 +1,4 @@
+pub mod cgroup;
 pub mod qmp_inventory;
 pub mod recovery;
 pub mod startup;
