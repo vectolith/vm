@@ -1,3 +1,5 @@
+mod provisioner;
+
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
@@ -163,11 +165,18 @@ async fn main() -> anyhow::Result<()> {
     let tenancy_path = env::var_os("VECTOLITH_VM_DATABASE")
         .map(PathBuf::from).unwrap_or_else(|| data_dir.join("tenancy.sqlite3"));
 
-    let registry = Registry::open(registry_path)?;
+    let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
     let recovery = reconcile_before_ready(&registry, &tenancy).await?;
     let unresolved = recovery.unresolved();
     let is_ready = recovery.is_ready();
+
+    let worker_tenancy = tenancy.clone();
+    let worker_registry = registry.clone();
+    let worker_data_dir = data_dir.clone();
+    tokio::spawn(async move {
+        provisioner::run(worker_tenancy, worker_registry, worker_data_dir).await;
+    });
 
     let listen_address: SocketAddr = env::var("VECTOLITH_VM_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned()).parse()?;
