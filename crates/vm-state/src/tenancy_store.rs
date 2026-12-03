@@ -1610,6 +1610,19 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
     }
 
     if version < 11 {
+        let would_overflow: bool = connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM instance_capacity_reservations
+                WHERE compute_active = 1 AND memory_mib > ?1
+             )",
+            [i64::MAX - 256],
+            |row| row.get(0),
+        )?;
+        if would_overflow {
+            return Err(TenancyStoreError::Validation(
+                "schema v11 memory overhead migration would overflow a stored capacity reservation".into()
+            ));
+        }
         connection.execute_batch(
             "BEGIN IMMEDIATE;
              UPDATE instance_capacity_reservations
