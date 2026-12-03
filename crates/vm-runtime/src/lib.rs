@@ -84,7 +84,27 @@ impl Runtime {
             Err(error) => return Err(error).context("reading QEMU pidfile"),
         };
         let pid: u32 = pid_text.trim().parse().context("invalid PID in QEMU pidfile")?;
-        let cmdline_path = format!("/proc/{pid}/cmdline");
+        let process_root = format!("/proc/{pid}");
+        let executable = match fs::read_link(format!("{process_root}/exe")) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).context("reading QEMU executable identity"),
+        };
+        let executable_name = executable.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if !executable_name.starts_with("qemu-system-") {
+            bail!("PID file executable is not a QEMU system emulator");
+        }
+        let process_status = fs::read_to_string(format!("{process_root}/status"))
+            .context("reading QEMU process credentials")?;
+        let real_uid = process_status.lines()
+            .find_map(|line| line.strip_prefix("Uid:"))
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|value| value.parse::<u32>().ok())
+            .context("QEMU process UID is unavailable")?;
+        if real_uid != unsafe { libc::geteuid() } {
+            bail!("QEMU process is not owned by the daemon effective user");
+        }
+        let cmdline_path = format!("{process_root}/cmdline");
         let cmdline = match fs::read(&cmdline_path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
