@@ -26,6 +26,26 @@ impl CgroupLimits {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CgroupMemoryEvents {
+    pub low: u64,
+    pub high: u64,
+    pub max: u64,
+    pub oom: u64,
+    pub oom_kill: u64,
+    pub oom_group_kill: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CgroupCpuStats {
+    pub usage_usec: u64,
+    pub user_usec: u64,
+    pub system_usec: u64,
+    pub nr_periods: u64,
+    pub nr_throttled: u64,
+    pub throttled_usec: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct InstanceCgroup {
     path: PathBuf,
@@ -148,6 +168,52 @@ impl InstanceCgroup {
             .parse().context("parsing cgroup memory.current")
     }
 
+    /// Read kernel memory pressure and OOM counters for this instance.
+    pub fn memory_events(&self) -> Result<CgroupMemoryEvents> {
+        let content = read_control(&self.path, "memory.events")?;
+        let mut events = CgroupMemoryEvents::default();
+        for line in content.lines() {
+            let mut fields = line.split_whitespace();
+            let key = fields.next().context("memory.events key is missing")?;
+            let value: u64 = fields.next().context("memory.events value is missing")?
+                .parse().with_context(|| format!("parsing memory.events {key}"))?;
+            if fields.next().is_some() { bail!("unexpected fields in memory.events"); }
+            match key {
+                "low" => events.low = value,
+                "high" => events.high = value,
+                "max" => events.max = value,
+                "oom" => events.oom = value,
+                "oom_kill" => events.oom_kill = value,
+                "oom_group_kill" => events.oom_group_kill = value,
+                _ => {},
+            }
+        }
+        Ok(events)
+    }
+
+    /// Read CPU usage and throttling counters from cpu.stat.
+    pub fn cpu_stats(&self) -> Result<CgroupCpuStats> {
+        let content = read_control(&self.path, "cpu.stat")?;
+        let mut stats = CgroupCpuStats::default();
+        for line in content.lines() {
+            let mut fields = line.split_whitespace();
+            let key = fields.next().context("cpu.stat key is missing")?;
+            let value: u64 = fields.next().context("cpu.stat value is missing")?
+                .parse().with_context(|| format!("parsing cpu.stat {key}"))?;
+            if fields.next().is_some() { bail!("unexpected fields in cpu.stat"); }
+            match key {
+                "usage_usec" => stats.usage_usec = value,
+                "user_usec" => stats.user_usec = value,
+                "system_usec" => stats.system_usec = value,
+                "nr_periods" => stats.nr_periods = value,
+                "nr_throttled" => stats.nr_throttled = value,
+                "throttled_usec" => stats.throttled_usec = value,
+                _ => {},
+            }
+        }
+        Ok(stats)
+    }
+
     pub fn cpu_usage_usec(&self) -> Result<u64> {
         let stat = fs::read_to_string(self.path.join("cpu.stat"))?;
         stat.lines().find_map(|line| {
@@ -235,6 +301,27 @@ mod tests {
             cpu_period_micros: 100_000, pids_max: 128,
         });
         assert!(cgroup.is_empty().unwrap());
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn reads_memory_events_and_cpu_throttling_counters() {
+        let root = std::env::temp_dir().join(format!("vct-cgroup-metrics-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = root.join(&id);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("memory.events"), "low 1\nhigh 2\nmax 3\noom 4\noom_kill 5\noom_group_kill 6\n").unwrap();
+        fs::write(path.join("cpu.stat"), "usage_usec 100\nuser_usec 60\nsystem_usec 40\nnr_periods 10\nnr_throttled 2\nthrottled_usec 25\n").unwrap();
+        let cgroup = InstanceCgroup { path: path.clone() };
+        assert_eq!(cgroup.memory_events().unwrap(), CgroupMemoryEvents {
+            low: 1, high: 2, max: 3, oom: 4, oom_kill: 5, oom_group_kill: 6,
+        });
+        assert_eq!(cgroup.cpu_stats().unwrap(), CgroupCpuStats {
+            usage_usec: 100, user_usec: 60, system_usec: 40,
+            nr_periods: 10, nr_throttled: 2, throttled_usec: 25,
+        });
         fs::remove_dir(path).unwrap();
         fs::remove_dir(root).unwrap();
     }
