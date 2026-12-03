@@ -2063,6 +2063,14 @@ mod tests {
                 4 * 1024 * 1024, 200_000, 100_000, 128),
             Err(TenancyStoreError::CgroupBindingConflict)
         ));
+        assert!(matches!(
+            store.remove_instance_cgroup_binding(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(store.remove_instance_cgroup_binding(
+            claim.operation.id, "cgroup-worker", instance.id,
+        ).unwrap());
+        assert!(matches!(store.get_instance_cgroup(instance.id), Err(TenancyStoreError::NotFound)));
         std::fs::remove_dir(root).unwrap();
     }
 
