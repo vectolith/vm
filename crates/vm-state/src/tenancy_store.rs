@@ -261,6 +261,24 @@ impl TenancyStore {
 
     /// Updates the logical instance and its latest provisioning operation atomically.
     /// State changes are constrained to the service lifecycle; host execution is separate.
+
+    pub fn get_instance_operation(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+    ) -> Result<ProvisioningOperation, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn.query_row(
+            "SELECT document FROM operations
+             WHERE instance_id = ?1 AND application_id = ?2 AND tenant_id = ?3
+             ORDER BY created_at_unix DESC LIMIT 1",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?)
+    }
+
     pub fn transition_instance(
         &self,
         application_id: ApplicationId,
