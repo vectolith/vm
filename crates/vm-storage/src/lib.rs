@@ -212,6 +212,56 @@ pub fn create_qcow2_overlay_with_capacity(
     Ok(created)
 }
 
+/// Verify that an overlay is QCOW2, has the requested virtual capacity,
+/// and references exactly the expected canonical backing image.
+pub fn verify_qcow2_overlay(
+    overlay: &Path,
+    expected_backing: &Path,
+    expected_capacity_bytes: u64,
+) -> Result<DiskInfo, StorageError> {
+    validate_disk_path(overlay)?;
+    validate_disk_path(expected_backing)?;
+    if expected_capacity_bytes == 0 { return Err(StorageError::InvalidSize); }
+    let overlay = overlay.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let backing = expected_backing.canonicalize()
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    let output = Command::new("qemu-img").arg("info").arg("--output=json").arg(&overlay)
+        .output().map_err(|error| StorageError::QemuImg(error.to_string()))?;
+    if !output.status.success() {
+        return Err(StorageError::QemuImg(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    if value.get("format").and_then(serde_json::Value::as_str) != Some("qcow2") {
+        return Err(StorageError::UnsupportedFormat);
+    }
+    let capacity = value.get("virtual-size").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| StorageError::InvalidMetadata("overlay virtual-size is missing".into()))?;
+    if capacity != expected_capacity_bytes {
+        return Err(StorageError::InvalidMetadata(format!(
+            "overlay virtual size {capacity} does not match requested capacity {expected_capacity_bytes}"
+        )));
+    }
+    let reported_backing = value.get("full-backing-filename")
+        .or_else(|| value.get("backing-filename"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| StorageError::InvalidMetadata("overlay backing filename is missing".into()))?;
+    let reported_backing = Path::new(reported_backing);
+    let reported_backing = if reported_backing.is_absolute() {
+        reported_backing.to_path_buf()
+    } else {
+        overlay.parent().unwrap_or_else(|| Path::new("/")).join(reported_backing)
+    }.canonicalize().map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+    if reported_backing != backing {
+        return Err(StorageError::InvalidMetadata(format!(
+            "overlay backing image {} does not match expected {}",
+            reported_backing.display(), backing.display()
+        )));
+    }
+    inspect(&overlay)
+}
+
 /// Inspect a disk image using qemu-img's machine-readable JSON output.
 pub fn inspect(path: &Path) -> Result<DiskInfo, StorageError> {
     validate_disk_path(path)?;
