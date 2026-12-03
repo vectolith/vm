@@ -10,9 +10,9 @@ The daemon performs these steps in order:
 1. Resolve the data directory and state-file paths.
 2. Open the legacy runtime registry and SQLite tenancy store.
 3. Run `vm_runtime::startup::reconcile_before_ready`.
-4. Bind the HTTP listener only after reconciliation has completed.
-5. Construct the authenticated tenant API.
-6. Serve liveness, readiness, and tenant-scoped API endpoints.
+4. Construct the authenticated tenant API.
+5. Start the provisioning worker only when startup reconciliation is clear.
+6. Bind the HTTP listener and serve liveness, readiness, and tenant-scoped API endpoints.
 
 A reconciliation error aborts startup. An ambiguous recovery result does not
 abort the process, but readiness remains blocked and the readiness endpoint
@@ -32,8 +32,12 @@ recovery controller.
 | `VECTOLITH_VM_LISTEN` | `127.0.0.1:8080` | HTTP listen address |
 
 The process needs write access to the data directory and access to the QEMU
-processes and QMP sockets represented in its registry. Use a dedicated service
-account and protect the state directory from other local users.
+processes and QMP sockets represented in its registry. The daemon creates
+`disks/` and `runtime/` beneath the data directory as private mode-0700
+directories owned by its effective user. The managed disk and runtime root
+helpers reject symlink roots, non-directories, group/other permissions, and
+roots owned by a different effective user. Use a dedicated service account and
+keep untrusted workloads out of that account.
 
 The default listener is loopback-only. Binding to a non-loopback interface must wait until TLS termination, network
 policy, rate limiting, credential bootstrap, and operational access controls
@@ -54,17 +58,27 @@ controller.
 ## Current boundary
 
 The daemon implements application API-key authentication, readiness-gated
-tenant-scoped logical instance creation, and tenant-scoped instance/operation
-reads. The tenancy store supports durable, exclusive worker leases for accepted
-provisioning operations, including expiry-based reclaim, owner-checked lease
-renewal, release only while the current owner's lease remains valid, and atomic
-completion that updates the instance and operation together. Completion is
-restricted to the active lease owner and a non-expired claim. Stale workers
-cannot renew, release, or complete expired claims. No background worker consumes
-those claims yet, so provisioning
-is not executed. The daemon also does not expose workload execution, deliver
-events, issue credentials over HTTP, or provide dynamic readiness transitions.
-It is not yet a remotely deployable virtualization control plane.
+tenant-scoped instance creation, tenant-scoped instance/operation reads, and a
+background provisioning worker. The worker claims durable operations with an
+exclusive lease, renews the lease while provisioning, resolves the managed
+image reference, reserves a tenant instance disk, creates or safely adopts a
+QCOW2 overlay only after backing-chain and capacity verification, starts QEMU
+through the runtime layer, verifies QMP guest status, persists the runtime
+binding, and atomically completes the operation and logical instance state.
+Disk journal transitions are checked against the active, unexpired operation
+lease. Interrupted overlay creation is reconciled conservatively: an existing
+file is adopted only when its format, backing image, and virtual capacity match;
+an ambiguous or mismatched target is not overwritten or deleted.
+
+This is the first executable provisioning path, not a production acceptance
+claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
+firmware, has no aggregate CPU/memory/disk quota reservation, and does not yet
+implement guest-agent readiness, workload execution/isolation, network policy,
+deletion/cleanup, event delivery, credential issuance, dynamic readiness
+transitions, or public-network TLS/rate limiting. Image provenance/signature
+verification and complete same-UID filesystem race protection remain
+outstanding. End-to-end provisioning and crash-recovery tests on a real KVM host
+are still required before production deployment.
 
 
 ## Authenticated tenant provisioning
