@@ -325,6 +325,29 @@ mod tests {
     }
 
     #[test]
+    fn persists_attached_disk_inventory() {
+        let path = temp_registry_path();
+        let registry = Registry::open(&path).unwrap();
+        let config = sample_config();
+        let id = config.vm.uuid;
+        registry.register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into()).unwrap();
+        registry.record_attached_disk(
+            id,
+            "data01".into(),
+            "/var/lib/vectolith/data.qcow2".into(),
+            "vectolith_data01".into(),
+        ).unwrap();
+
+        let reopened = Registry::open(&path).unwrap();
+        let record = reopened.get(id).unwrap();
+        assert_eq!(record.attached_disks.get("data01").unwrap().path,
+            PathBuf::from("/var/lib/vectolith/data.qcow2"));
+        reopened.remove_attached_disk(id, "data01").unwrap();
+        assert!(reopened.get(id).unwrap().attached_disks.is_empty());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn rejects_invalid_transition() {
         let path = temp_registry_path();
         let registry = Registry::open(&path).unwrap();
