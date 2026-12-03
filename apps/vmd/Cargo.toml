@@ -16,3 +16,5 @@ tokio.workspace = true
 vm-runtime = { path = "../../crates/vm-runtime" }
 vm-state = { path = "../../crates/vm-state" }
 uuid.workspace = true
+vm-core = { path = "../../crates/vm-core" }
+vm-storage = { path = "../../crates/vm-storage" }
