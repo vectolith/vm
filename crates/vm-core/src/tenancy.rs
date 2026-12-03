@@ -87,6 +87,24 @@ pub struct ManagedImage {
 }
 
 impl ManagedImage {
+    /// Validate that this catalog image can satisfy an instance request.
+    /// Disk capacity is the guest-visible disk size; it must not be smaller
+    /// than the backing image's virtual size.
+    pub fn validate_for_instance(&self, spec: &InstanceSpec) -> Result<(), TenancyError> {
+        self.validate()?;
+        spec.validate()?;
+        if self.reference != spec.image_reference {
+            return Err(TenancyError::ImageReferenceMismatch);
+        }
+        if !self.guest_os.eq_ignore_ascii_case(&spec.guest_os) {
+            return Err(TenancyError::ImageGuestOsMismatch);
+        }
+        if spec.resources.disk_capacity_bytes < self.virtual_size_bytes {
+            return Err(TenancyError::ImageExceedsRequestedCapacity);
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), TenancyError> {
         if self.reference.trim().is_empty() || self.reference.len() > 160
             || !self.reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
@@ -177,6 +195,12 @@ pub enum TenancyError {
     InvalidImageReference,
     #[error("managed image metadata is invalid")]
     InvalidManagedImage,
+    #[error("managed image reference does not match the instance request")]
+    ImageReferenceMismatch,
+    #[error("managed image guest OS does not match the instance request")]
+    ImageGuestOsMismatch,
+    #[error("managed image virtual size exceeds requested disk capacity")]
+    ImageExceedsRequestedCapacity,
     #[error("provisioning idempotency key cannot be empty")]
     EmptyProvisioningKey,
     #[error("tenant does not belong to the specified application")]
@@ -270,6 +294,36 @@ mod tests {
             guest_os: "linux".into(),
             image_reference: "image:linux-stable".into(),
         }
+    }
+
+    fn managed_image() -> ManagedImage {
+        ManagedImage {
+            reference: "image:linux-stable".into(),
+            guest_os: "linux".into(),
+            format: "qcow2".into(),
+            sha256: "a".repeat(64),
+            backing_path: std::path::PathBuf::from("/var/lib/vectolith/images/linux.qcow2"),
+            virtual_size_bytes: 10 * 1024 * 1024 * 1024,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn managed_image_must_match_guest_and_fit_requested_capacity() {
+        let image = managed_image();
+        assert!(image.validate_for_instance(&spec()).is_ok());
+
+        let mut wrong_os = spec();
+        wrong_os.guest_os = "windows".into();
+        assert_eq!(image.validate_for_instance(&wrong_os), Err(TenancyError::ImageGuestOsMismatch));
+
+        let mut too_small = spec();
+        too_small.resources.disk_capacity_bytes = image.virtual_size_bytes - 1;
+        assert_eq!(image.validate_for_instance(&too_small), Err(TenancyError::ImageExceedsRequestedCapacity));
+
+        let mut wrong_reference = spec();
+        wrong_reference.image_reference = "image:other".into();
+        assert_eq!(image.validate_for_instance(&wrong_reference), Err(TenancyError::ImageReferenceMismatch));
     }
 
     #[test]
