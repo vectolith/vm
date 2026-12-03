@@ -1,4 +1,5 @@
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 use thiserror::Error;
 use vm_core::{
@@ -6,7 +7,7 @@ use vm_core::{
     InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -34,6 +35,10 @@ pub enum TenancyStoreError {
     RuntimeAlreadyBound,
     #[error("instance already has a different runtime VM binding")]
     RuntimeBindingConflict,
+    #[error("application credential is invalid or revoked")]
+    InvalidCredential,
+    #[error("application is disabled")]
+    ApplicationDisabled,
 }
 
 
@@ -101,6 +106,35 @@ impl TenancyStore {
         Ok(Self { connection: Mutex::new(connection) })
     }
 
+    /// Persist only the digest of a high-entropy application API key.
+    pub fn register_api_key(&self, application_id: ApplicationId, api_key: &str) -> Result<(), TenancyStoreError> {
+        if api_key.len() < 32 || api_key.len() > 256 {
+            return Err(TenancyStoreError::Validation("API keys must contain 32-256 characters".into()));
+        }
+        let digest = credential_digest(api_key);
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let enabled: Option<i64> = tx.query_row("SELECT enabled FROM applications WHERE id = ?1", [application_id.to_string()], |row| row.get(0)).optional()?;
+        match enabled { None => return Err(TenancyStoreError::NotFound), Some(0) => return Err(TenancyStoreError::Disabled), Some(_) => {} }
+        tx.execute("INSERT INTO application_credentials (key_digest, application_id, created_at_unix) VALUES (?1, ?2, ?3)", params![digest, application_id.to_string(), now_unix()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Authenticate an application using its high-entropy API key.
+    pub fn authenticate_application(&self, api_key: &str) -> Result<ApplicationId, TenancyStoreError> {
+        if api_key.len() < 32 || api_key.len() > 256 { return Err(TenancyStoreError::InvalidCredential); }
+        let digest = credential_digest(api_key);
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let result: Option<(String, i64)> = conn.query_row(
+            "SELECT c.application_id, a.enabled FROM application_credentials c INNER JOIN applications a ON a.id = c.application_id WHERE c.key_digest = ?1",
+            [digest], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let (application_id, enabled) = result.ok_or(TenancyStoreError::InvalidCredential)?;
+        if enabled == 0 { return Err(TenancyStoreError::ApplicationDisabled); }
+        let id = uuid::Uuid::parse_str(&application_id).map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        Ok(ApplicationId(id))
+    }
     pub fn register_application(&self, app: Application) -> Result<Application, TenancyStoreError> {
         app.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
@@ -569,7 +603,24 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              PRAGMA user_version = 3;"
         )?;
     }
+    if version < 4 {
+        connection.execute_batch(
+            "CREATE TABLE application_credentials (
+                key_digest TEXT PRIMARY KEY NOT NULL,
+                application_id TEXT NOT NULL REFERENCES applications(id),
+                created_at_unix INTEGER NOT NULL
+             );
+             CREATE INDEX application_credentials_app_idx ON application_credentials(application_id);
+             PRAGMA user_version = 4;"
+        )?;
+    }
+
     Ok(())
+}
+
+fn credential_digest(api_key: &str) -> String {
+    let digest = Sha256::digest(api_key.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn valid_instance_transition(from: InstanceState, to: InstanceState) -> bool {
@@ -654,6 +705,18 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn application_api_keys_are_hashed_and_scoped_to_enabled_applications() {
+        let (store, app, _) = setup();
+        let secret = "vct_test_key_0123456789abcdef0123456789abcdef";
+        store.register_api_key(app.id, secret).unwrap();
+        assert_eq!(store.authenticate_application(secret).unwrap(), app.id);
+        assert!(matches!(store.authenticate_application("unknown_credential_0123456789abcdef"), Err(TenancyStoreError::InvalidCredential)));
+        let conn = store.connection.lock().unwrap();
+        let stored: String = conn.query_row("SELECT key_digest FROM application_credentials LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert_ne!(stored, secret);
+        assert_eq!(stored.len(), 64);
+    }
     #[test]
     fn runtime_binding_is_durable_scoped_and_idempotent() {
         let (store, app, tenant) = setup();
