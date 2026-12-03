@@ -35,13 +35,23 @@ as drift. An unverifiable PID identity is reported separately from an absent
 process. If QMP cannot be reached, the block inventory is marked unavailable;
 it must not be interpreted as an empty inventory.
 
-The current report exposes raw QMP `query-block` data alongside the expected
-attached-disk records. QEMU versions can differ in block-device response
-fields, so this is diagnostic evidence rather than a fully normalized
-device-by-device verdict. Exact reconciliation of boot disks, hot-plugged
-device IDs, node names, and backing paths remains under development.
-Corrective actions must be separately designed, explicitly authorized, and
-auditable; reconciliation itself is non-destructive.
+The runtime projects QMP `query-block` entries into a small normalized
+inventory containing the device name, QEMU device identifier, block node name,
+and image filename when those fields are present. The parser accepts the
+documented `inserted.file` and `inserted.image.filename` filename forms and
+does not treat absent optional fields as an empty inventory.
+
+Reconciliation compares registered hot-attached disks against QMP using the
+device identifier, node name, and image filename. It distinguishes confirmed
+missing devices, confirmed mismatches, unexpected VECTOLITH-named devices,
+and fields that cannot be verified from the returned QMP shape. The initial
+boot disk is not yet included in the device-by-device comparison. This is
+read-only reporting; it never changes registry state or guest devices.
+
+QEMU's `query-block` response is a versioned interface whose optional fields
+may be absent. An unavailable or malformed response is reported separately
+from a valid empty array. Corrective actions must be separately designed,
+explicitly authorized, and auditable; reconciliation itself is non-destructive.
 
 ## Boundaries
 
