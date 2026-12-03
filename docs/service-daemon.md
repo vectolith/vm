@@ -54,3 +54,10 @@ The daemon does not yet implement application authentication, tenant API
 routes, instance provisioning, workload execution, event delivery, or dynamic
 readiness transitions. Those capabilities must be added before the service is
 used as a remotely accessible virtualization control plane.
+
+
+## Authenticated tenant provisioning
+
+POST /v1/instances provisions a logical instance for an external account belonging to the application identified by the supplied API key. Requests use the x-api-key header and a JSON body containing external_subject, idempotency_key, and spec (an InstanceSpec). The daemon resolves the external subject only within the authenticated application, validates the instance specification through the tenancy store, and returns HTTP 202 with the instance and durable provisioning operation.
+
+The endpoint rejects missing or invalid credentials, empty subject/idempotency values, cross-application tenant lookups, and idempotency-key reuse with a different specification. Request bodies are limited to 64 KiB. API keys must be sent over TLS; the daemon still defaults to loopback and does not itself terminate TLS. Do not expose the listener publicly until TLS termination, network policy, rate limiting, credential bootstrap, and operational controls are deployed.
