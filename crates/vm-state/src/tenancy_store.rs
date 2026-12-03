@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -135,6 +135,47 @@ impl TenancyStore {
         let id = uuid::Uuid::parse_str(&application_id).map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         Ok(ApplicationId(id))
     }
+    /// Revoke an application API key. The raw key is never persisted.
+    pub fn revoke_api_key(&self, application_id: ApplicationId, api_key: &str) -> Result<bool, TenancyStoreError> {
+        if api_key.len() < 32 || api_key.len() > 256 {
+            return Err(TenancyStoreError::InvalidCredential);
+        }
+        let digest = credential_digest(api_key);
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let changed = conn.execute(
+            "DELETE FROM application_credentials WHERE key_digest = ?1 AND application_id = ?2",
+            params![digest, application_id.to_string()],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Resolve an external account subject only inside the authenticated application.
+    pub fn get_tenant_by_external_subject(
+        &self,
+        application_id: ApplicationId,
+        external_subject: &str,
+    ) -> Result<Tenant, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let app_enabled: Option<i64> = conn.query_row(
+            "SELECT enabled FROM applications WHERE id = ?1",
+            [application_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        match app_enabled {
+            None => return Err(TenancyStoreError::NotFound),
+            Some(0) => return Err(TenancyStoreError::ApplicationDisabled),
+            Some(_) => {}
+        }
+        let document: Option<String> = conn.query_row(
+            "SELECT document FROM tenants WHERE application_id = ?1 AND external_subject = ?2",
+            params![application_id.to_string(), external_subject],
+            |row| row.get(0),
+        ).optional()?;
+        let tenant: Tenant = serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        if !tenant.enabled { return Err(TenancyStoreError::Disabled); }
+        Ok(tenant)
+    }
+
     pub fn register_application(&self, app: Application) -> Result<Application, TenancyStoreError> {
         app.validate().map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
         let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
@@ -613,6 +654,9 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              CREATE INDEX application_credentials_app_idx ON application_credentials(application_id);
              PRAGMA user_version = 4;"
         )?;
+    }
+    if version < 5 {
+        connection.execute_batch("CREATE INDEX tenants_application_subject_idx ON tenants(application_id, external_subject); PRAGMA user_version = 5;")?;
     }
 
     Ok(())
