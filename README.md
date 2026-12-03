@@ -23,6 +23,8 @@ initial execution backend is Linux KVM/QEMU. The first HTTP daemon provides
 startup-gated liveness and readiness endpoints; tenant API routes are not yet
 implemented.
 
+Application credential storage and security assumptions are documented in [Application authentication](docs/application-authentication.md).
+
 See [Product and service architecture](docs/product-and-service-architecture.md)
 for the tenancy model, service boundaries, execution contract, security
 requirements, and implementation sequence. See [Service daemon](docs/service-daemon.md)
