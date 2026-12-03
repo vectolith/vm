@@ -6,7 +6,7 @@ use vm_core::{
     InstanceState, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -30,6 +30,10 @@ pub enum TenancyStoreError {
     LockPoisoned,
     #[error("invalid instance state transition")]
     InvalidInstanceTransition,
+    #[error("runtime VM is already bound to another instance")]
+    RuntimeAlreadyBound,
+    #[error("instance already has a different runtime VM binding")]
+    RuntimeBindingConflict,
 }
 
 
@@ -54,6 +58,18 @@ pub struct ProvisioningOperation {
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
     pub error: Option<String>,
+}
+
+
+/// Durable mapping from a tenant-owned logical instance to its host runtime VM.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct RuntimeBinding {
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    pub instance_id: InstanceId,
+    /// Opaque runtime identifier; callers must not infer host paths or QEMU details.
+    pub runtime_vm_id: String,
+    pub created_at_unix: u64,
 }
 
 /// Transactional SQLite persistence for service-level tenancy records.
@@ -338,6 +354,129 @@ impl TenancyStore {
         Ok(instance)
     }
 
+
+    /// Persist the logical-instance to runtime-VM association.
+    /// The binding is immutable: retries with the same value are idempotent.
+    pub fn bind_runtime(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+        runtime_vm_id: &str,
+    ) -> Result<RuntimeBinding, TenancyStoreError> {
+        if runtime_vm_id.trim().is_empty() {
+            return Err(TenancyStoreError::Validation("runtime VM ID cannot be empty".into()));
+        }
+        let mut conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3)",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if !exists { return Err(TenancyStoreError::NotFound); }
+
+        let existing: Option<String> = tx.query_row(
+            "SELECT runtime_vm_id FROM runtime_bindings
+             WHERE instance_id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(existing_id) = existing {
+            if existing_id != runtime_vm_id { return Err(TenancyStoreError::RuntimeBindingConflict); }
+            let binding = RuntimeBinding {
+                application_id, tenant_id, instance_id,
+                runtime_vm_id: existing_id,
+                created_at_unix: tx.query_row(
+                    "SELECT created_at_unix FROM runtime_bindings WHERE instance_id = ?1",
+                    [instance_id.to_string()], |row| row.get::<_, u64>(0),
+                )?,
+            };
+            tx.commit()?;
+            return Ok(binding);
+        }
+
+        let already_bound: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE runtime_vm_id = ?1)",
+            [runtime_vm_id], |row| row.get(0),
+        )?;
+        if already_bound { return Err(TenancyStoreError::RuntimeAlreadyBound); }
+
+        let binding = RuntimeBinding {
+            application_id, tenant_id, instance_id,
+            runtime_vm_id: runtime_vm_id.to_owned(),
+            created_at_unix: now_unix(),
+        };
+        tx.execute(
+            "INSERT INTO runtime_bindings
+             (instance_id, application_id, tenant_id, runtime_vm_id, created_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![instance_id.to_string(), application_id.to_string(),
+                tenant_id.to_string(), runtime_vm_id, binding.created_at_unix],
+        )?;
+        tx.commit()?;
+        Ok(binding)
+    }
+
+    pub fn get_runtime_binding(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+    ) -> Result<RuntimeBinding, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        conn.query_row(
+            "SELECT runtime_vm_id, created_at_unix FROM runtime_bindings
+             WHERE instance_id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+            params![instance_id.to_string(), application_id.to_string(), tenant_id.to_string()],
+            |row| Ok(RuntimeBinding {
+                application_id, tenant_id, instance_id,
+                runtime_vm_id: row.get(0)?,
+                created_at_unix: row.get(1)?,
+            }),
+        ).optional()?.ok_or(TenancyStoreError::NotFound)
+    }
+
+    /// Returns every non-terminal logical instance with its runtime binding.
+    /// Missing bindings are intentionally omitted for separate provisioning repair.
+    pub fn list_bound_instances(&self) -> Result<Vec<(Instance, RuntimeBinding)>, TenancyStoreError> {
+        let conn = self.connection.lock().map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT i.document, b.application_id, b.tenant_id, b.instance_id,
+                    b.runtime_vm_id, b.created_at_unix
+             FROM instances i
+             INNER JOIN runtime_bindings b ON b.instance_id = i.id
+             WHERE json_extract(i.document, '$.state') NOT IN ('deleted')
+             ORDER BY i.rowid"
+        )?;
+        let rows = statement.query_map([], |row| {
+            let document: String = row.get(0)?;
+            let application_id: String = row.get(1)?;
+            let tenant_id: String = row.get(2)?;
+            let instance_id: String = row.get(3)?;
+            let runtime_vm_id: String = row.get(4)?;
+            let created_at_unix: u64 = row.get(5)?;
+            Ok((document, application_id, tenant_id, instance_id, runtime_vm_id, created_at_unix))
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (document, application_id, tenant_id, instance_id, runtime_vm_id, created_at_unix) = row?;
+            let instance: Instance = serde_json::from_str(&document)?;
+            let binding = RuntimeBinding {
+                application_id: ApplicationId(uuid::Uuid::parse_str(&application_id)
+                    .map_err(|error| TenancyStoreError::Validation(error.to_string()))?),
+                tenant_id: TenantId(uuid::Uuid::parse_str(&tenant_id)
+                    .map_err(|error| TenancyStoreError::Validation(error.to_string()))?),
+                instance_id: InstanceId(uuid::Uuid::parse_str(&instance_id)
+                    .map_err(|error| TenancyStoreError::Validation(error.to_string()))?),
+                runtime_vm_id,
+                created_at_unix,
+            };
+            result.push((instance, binding));
+        }
+        Ok(result)
+    }
+
     pub fn authorize_workload(
         &self,
         application_id: ApplicationId,
@@ -413,6 +552,21 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              );
              CREATE INDEX operations_instance_idx ON operations(instance_id);
              PRAGMA user_version = 2;"
+        )?;
+    }
+    if version < 3 {
+        connection.execute_batch(
+            "CREATE TABLE runtime_bindings (
+                instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id),
+                application_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                runtime_vm_id TEXT NOT NULL UNIQUE,
+                created_at_unix INTEGER NOT NULL,
+                FOREIGN KEY(tenant_id, application_id) REFERENCES tenants(id, application_id)
+             );
+             CREATE INDEX runtime_bindings_scope_idx
+             ON runtime_bindings(application_id, tenant_id, instance_id);
+             PRAGMA user_version = 3;"
         )?;
     }
     Ok(())
