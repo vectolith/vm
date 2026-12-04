@@ -74,7 +74,8 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let disk_bytes = stats.f_bavail
+    let disk_bytes = stats
+        .f_bavail
         .saturating_mul(stats.f_frsize)
         .saturating_sub(1024 * 1024 * 1024);
     if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
