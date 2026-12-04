@@ -69,6 +69,6 @@ jobs:
           status=$?
           set -e
           if [[ "$status" -ne 2 ]]; then
-            printf 'Expected usage exit code 2; got %s\\n' "$status" >&2
+            printf 'Expected usage exit code 2; got %s\n' "$status" >&2
             exit 1
           fi
