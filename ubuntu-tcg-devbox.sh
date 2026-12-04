@@ -339,31 +339,31 @@ write_files:
     content: |
       #!/usr/bin/env bash
       set -Eeuo pipefail
-      device="$(findfs LABEL=work 2>/dev/null || true)"
-      if [[ -z "$device" || ! -b "$device" ]]; then
+      device="\$(findfs LABEL=work 2>/dev/null || true)"
+      if [[ -z "\$device" || ! -b "\$device" ]]; then
         echo "ERROR: filesystem with LABEL=work was not found" >&2
         exit 1
       fi
-      fstype="$(blkid -o value -s TYPE "$device")"
-      if [[ "$fstype" != "ext4" ]]; then
-        echo "ERROR: LABEL=work must be ext4; found $fstype" >&2
+      fstype="\$(blkid -o value -s TYPE "\$device")"
+      if [[ "\$fstype" != "ext4" ]]; then
+        echo "ERROR: LABEL=work must be ext4; found \$fstype" >&2
         exit 1
       fi
-      uuid="$(blkid -o value -s UUID "$device")"
-      [[ -n "$uuid" ]] || { echo "ERROR: work filesystem has no UUID" >&2; exit 1; }
+      uuid="\$(blkid -o value -s UUID "\$device")"
+      [[ -n "\$uuid" ]] || { echo "ERROR: work filesystem has no UUID" >&2; exit 1; }
       mkdir -p /work
       if mountpoint -q /work; then
-        mounted="$(findmnt -nro UUID --target /work)"
-        [[ "$mounted" == "$uuid" ]] || {
-          echo "ERROR: /work is mounted from an unexpected filesystem ($mounted)" >&2
+        mounted="\$(findmnt -nro UUID --target /work)"
+        [[ "\$mounted" == "\$uuid" ]] || {
+          echo "ERROR: /work is mounted from an unexpected filesystem (\$mounted)" >&2
           exit 1
         }
       else
-        mount "UUID=$uuid" /work
+        mount "UUID=\$uuid" /work
       fi
-      if ! grep -Eq "^[[:space:]]*UUID=$uuid[[:space:]]+/work[[:space:]]+ext4([[:space:]]|$)" /etc/fstab; then
+      if ! grep -Eq "^[[:space:]]*UUID=\${uuid}[[:space:]]+/work[[:space:]]+ext4([[:space:]]|\$)" /etc/fstab; then
         sed -i '\|[[:space:]]/work[[:space:]]|d' /etc/fstab
-        printf 'UUID=%s /work ext4 defaults,nofail 0 2\n' "$uuid" >> /etc/fstab
+        printf 'UUID=%s /work ext4 defaults,nofail 0 2\\n' "\$uuid" >> /etc/fstab
       fi
   - path: /usr/local/bin/vm-task
     owner: root:root
