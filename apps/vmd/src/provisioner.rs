@@ -1,18 +1,26 @@
 use std::{
-    ffi::CString, fs::File, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::FileTypeExt}},
-    path::PathBuf, process::Command, sync::Arc, time::Duration,
+    ffi::CString,
+    fs::File,
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::FileTypeExt},
+    },
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    time::Duration,
 };
 use tokio::time::sleep;
 use vm_core::{
-    FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, InstanceState,
-    StorageConfig, VmConfig, VmIdentity,
+    FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, InstanceState, StorageConfig,
+    VmConfig, VmIdentity,
 };
 use vm_runtime::Runtime;
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
     TenancyStoreError, VmStatus,
 };
-use vm_storage::{create_qcow2_overlay_with_capacity, verify_qcow2_overlay, ManagedDiskRoot};
+use vm_storage::{ManagedDiskRoot, create_qcow2_overlay_with_capacity, verify_qcow2_overlay};
 
 const LEASE_SECONDS: u64 = 90;
 const WORKER_POLL: Duration = Duration::from_secs(2);
@@ -33,10 +41,15 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
     }
 
     for binary in ["qemu-system-x86_64", "qemu-img"] {
-        let output = Command::new(binary).arg("--version").output()
+        let output = Command::new(binary)
+            .arg("--version")
+            .output()
             .map_err(|error| anyhow::anyhow!("{binary} is unavailable: {error}"))?;
         if !output.status.success() {
-            anyhow::bail!("{binary} --version failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+            anyhow::bail!(
+                "{binary} --version failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
         }
     }
     ManagedDiskRoot::open(data_dir.join("disks"))?;
@@ -46,23 +59,32 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
         .map_err(|_| anyhow::anyhow!("host CPU count exceeds supported range"))?;
     let vcpus = detected_vcpus.saturating_sub(1);
     let memory_line = std::fs::read_to_string("/proc/meminfo")?
-        .lines().find(|line| line.starts_with("MemAvailable:"))
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))
         .ok_or_else(|| anyhow::anyhow!("MemAvailable is missing from /proc/meminfo"))?
         .to_owned();
-    let memory_kib: u64 = memory_line.split_whitespace().nth(1)
-        .ok_or_else(|| anyhow::anyhow!("MemAvailable value is malformed"))?.parse()?;
+    let memory_kib: u64 = memory_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| anyhow::anyhow!("MemAvailable value is malformed"))?
+        .parse()?;
     let memory_mib = (memory_kib / 1024).saturating_sub(1024);
     let c_path = CString::new(data_dir.as_os_str().as_bytes())?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let disk_bytes = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64)
+    let disk_bytes = (stats.f_bavail as u64)
+        .saturating_mul(stats.f_frsize as u64)
         .saturating_sub(1024 * 1024 * 1024);
     if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
         anyhow::bail!("host reports no allocatable CPU, memory, or disk capacity");
     }
-    Ok(HostCapacityLimits { vcpus, memory_mib, disk_bytes })
+    Ok(HostCapacityLimits {
+        vcpus,
+        memory_mib,
+        disk_bytes,
+    })
 }
 
 pub async fn run(
@@ -93,47 +115,85 @@ pub async fn run(
     loop {
         match tenancy.claim_next_operation(&worker_id, LEASE_SECONDS) {
             Ok(Some(claim)) => {
-                let runtime_was_running = registry.get(claim.operation.instance_id.0)
+                let runtime_was_running = registry
+                    .get(claim.operation.instance_id.0)
                     .is_ok_and(|record| record.status == VmStatus::Running);
                 if let Err(error) = provision_with_heartbeat(
-                    &tenancy, &registry, &disk_root, &runtime_root,
-                    &worker_id, claim.operation.id, claim.operation.application_id,
-                    claim.operation.tenant_id, claim.operation.instance_id, capacity,
-                ).await {
-                    eprintln!("VECTOLITH VM provisioning operation {} failed: {error:#}", claim.operation.id);
-                    let qmp_socket = runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
+                    &tenancy,
+                    &registry,
+                    &disk_root,
+                    &runtime_root,
+                    &worker_id,
+                    claim.operation.id,
+                    claim.operation.application_id,
+                    claim.operation.tenant_id,
+                    claim.operation.instance_id,
+                    capacity,
+                )
+                .await
+                {
+                    eprintln!(
+                        "VECTOLITH VM provisioning operation {} failed: {error:#}",
+                        claim.operation.id
+                    );
+                    let qmp_socket =
+                        runtime_root.join(format!("{}.qmp", claim.operation.instance_id));
                     let pidfile = runtime_root.join(format!("{}.pid", claim.operation.instance_id));
                     let runtime_record = registry.get(claim.operation.instance_id.0).ok();
                     let runtime_stopped = if runtime_was_running {
                         false
                     } else {
-                        match (runtime_record.as_ref(), Runtime::is_running(&pidfile, &qmp_socket)) {
-                        (None, Ok(false)) if !pidfile.exists() && !qmp_socket.exists() => true,
-                        (None, Ok(false)) => false,
-                        (Some(record), Ok(false))
-                            if !matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) => true,
-                        (Some(_), Ok(false)) | (_, Err(_)) => false,
-                        (Some(_), Ok(true)) => Runtime::force_stop(
-                            &pidfile, &qmp_socket, Duration::from_secs(15),
-                        ).await.is_ok(),
-                        (None, Ok(true)) => false,
+                        match (
+                            runtime_record.as_ref(),
+                            Runtime::is_running(&pidfile, &qmp_socket),
+                        ) {
+                            (None, Ok(false)) if !pidfile.exists() && !qmp_socket.exists() => true,
+                            (None, Ok(false)) => false,
+                            (Some(record), Ok(false))
+                                if !matches!(
+                                    record.status,
+                                    VmStatus::Starting | VmStatus::Running | VmStatus::Stopping
+                                ) =>
+                            {
+                                true
+                            }
+                            (Some(_), Ok(false)) | (_, Err(_)) => false,
+                            (Some(_), Ok(true)) => {
+                                Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15))
+                                    .await
+                                    .is_ok()
+                            }
+                            (None, Ok(true)) => false,
                         }
                     };
                     if runtime_stopped {
                         let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
-                        if let Some(record) = runtime_record {
-                            if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
-                                let _ = registry.transition(
-                                    claim.operation.instance_id.0, VmStatus::Failed, Some(error.to_string()),
-                                );
-                            }
+                        let was_active = runtime_record.as_ref().is_some_and(|record| {
+                            matches!(
+                                record.status,
+                                VmStatus::Starting | VmStatus::Running | VmStatus::Stopping
+                            )
+                        });
+                        if was_active {
+                            let _ = registry.transition(
+                                claim.operation.instance_id.0,
+                                VmStatus::Failed,
+                                Some(error.to_string()),
+                            );
                         }
                     }
-                    let release_disk = match tenancy.get_disk_allocation(claim.operation.instance_id) {
+                    let release_disk = match tenancy
+                        .get_disk_allocation(claim.operation.instance_id)
+                    {
                         Ok(allocation) => {
-                            if matches!(allocation.status, DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating) {
+                            if matches!(
+                                allocation.status,
+                                DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating
+                            ) {
                                 let _ = tenancy.transition_disk_allocation(
-                                    claim.operation.id, &worker_id, claim.operation.instance_id,
+                                    claim.operation.id,
+                                    &worker_id,
+                                    claim.operation.instance_id,
                                     DiskAllocationStatus::Failed,
                                 );
                             }
@@ -149,7 +209,9 @@ pub async fn run(
                         let _ = tenancy.release_disk_capacity(claim.operation.instance_id);
                     }
                     let _ = tenancy.complete_operation_claim(
-                        claim.operation.id, &worker_id, InstanceState::Failed,
+                        claim.operation.id,
+                        &worker_id,
+                        InstanceState::Failed,
                         Some(error.to_string()),
                     );
                 }
@@ -163,6 +225,8 @@ pub async fn run(
     }
 }
 
+// A provisioning attempt needs the full tenancy/registry/runtime/disk context.
+#[allow(clippy::too_many_arguments)]
 async fn provision_with_heartbeat(
     tenancy: &TenancyStore,
     registry: &Registry,
@@ -176,8 +240,16 @@ async fn provision_with_heartbeat(
     capacity: HostCapacityLimits,
 ) -> anyhow::Result<()> {
     let work = provision_one(
-        tenancy, registry, disk_root, runtime_root, worker_id,
-        operation_id, application_id, tenant_id, instance_id, capacity,
+        tenancy,
+        registry,
+        disk_root,
+        runtime_root,
+        worker_id,
+        operation_id,
+        application_id,
+        tenant_id,
+        instance_id,
+        capacity,
     );
     tokio::pin!(work);
     loop {
@@ -191,6 +263,7 @@ async fn provision_with_heartbeat(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_disk_allocation(
     tenancy: &TenancyStore,
     disk_root: &ManagedDiskRoot,
@@ -205,8 +278,12 @@ async fn ensure_disk_allocation(
     let mut allocation = match tenancy.get_disk_allocation(instance_id) {
         Ok(existing) => existing,
         Err(TenancyStoreError::NotFound) => tenancy.reserve_disk_allocation(
-            operation_id, worker_id, instance_id, image_reference,
-            expected_overlay.clone(), capacity_bytes,
+            operation_id,
+            worker_id,
+            instance_id,
+            image_reference,
+            expected_overlay.clone(),
+            capacity_bytes,
         )?,
         Err(error) => return Err(error.into()),
     };
@@ -217,7 +294,9 @@ async fn ensure_disk_allocation(
         || allocation.capacity_bytes != capacity_bytes
         || allocation.image_reference != image_reference
     {
-        anyhow::bail!("persisted disk allocation does not match the selected managed image and instance capacity");
+        anyhow::bail!(
+            "persisted disk allocation does not match the selected managed image and instance capacity"
+        );
     }
 
     let target_metadata = std::fs::symlink_metadata(&allocation.overlay_path);
@@ -229,22 +308,30 @@ async fn ensure_disk_allocation(
     };
 
     match allocation.status.clone() {
-        DiskAllocationStatus::Failed => anyhow::bail!("disk allocation is marked failed and requires operator review"),
+        DiskAllocationStatus::Failed => {
+            anyhow::bail!("disk allocation is marked failed and requires operator review")
+        }
         DiskAllocationStatus::Allocated => {
             if !target_exists {
-                anyhow::bail!("allocated disk overlay is missing; refusing to recreate it automatically");
+                anyhow::bail!(
+                    "allocated disk overlay is missing; refusing to recreate it automatically"
+                );
             }
             let overlay = allocation.overlay_path.clone();
             let backing = expected_backing.clone();
             tokio::task::spawn_blocking(move || {
                 verify_qcow2_overlay(&overlay, &backing, capacity_bytes)?;
                 Ok::<(), anyhow::Error>(())
-            }).await??;
+            })
+            .await??;
         }
         DiskAllocationStatus::Reserved | DiskAllocationStatus::Creating => {
             if allocation.status == DiskAllocationStatus::Reserved {
                 allocation = tenancy.transition_disk_allocation(
-                    operation_id, worker_id, instance_id, DiskAllocationStatus::Creating,
+                    operation_id,
+                    worker_id,
+                    instance_id,
+                    DiskAllocationStatus::Creating,
                 )?;
             }
             let overlay = allocation.overlay_path.clone();
@@ -258,15 +345,20 @@ async fn ensure_disk_allocation(
                     verify_qcow2_overlay(&overlay, &backing, capacity_bytes)?;
                 }
                 Ok::<(), anyhow::Error>(())
-            }).await??;
+            })
+            .await??;
             allocation = tenancy.transition_disk_allocation(
-                operation_id, worker_id, instance_id, DiskAllocationStatus::Allocated,
+                operation_id,
+                worker_id,
+                instance_id,
+                DiskAllocationStatus::Allocated,
             )?;
         }
     }
     Ok(allocation)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn provision_one(
     tenancy: &TenancyStore,
     registry: &Registry,
@@ -283,19 +375,30 @@ async fn provision_one(
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
     tenancy.reserve_instance_capacity(
-        instance_id, instance.spec.resources.vcpus, instance.spec.resources.memory_mib,
-        instance.spec.resources.disk_capacity_bytes, capacity,
+        instance_id,
+        instance.spec.resources.vcpus,
+        instance.spec.resources.memory_mib,
+        instance.spec.resources.disk_capacity_bytes,
+        capacity,
     )?;
     let allocation = ensure_disk_allocation(
-        tenancy, disk_root, operation_id, worker_id, instance_id,
-        &image.backing_path, &image.reference, instance.spec.resources.disk_capacity_bytes,
-    ).await?;
+        tenancy,
+        disk_root,
+        operation_id,
+        worker_id,
+        instance_id,
+        &image.backing_path,
+        &image.reference,
+        instance.spec.resources.disk_capacity_bytes,
+    )
+    .await?;
     if instance.state == InstanceState::Provisioning {
-        tenancy.transition_instance_claim(
-            operation_id, worker_id, InstanceState::Starting,
-        )?;
+        tenancy.transition_instance_claim(operation_id, worker_id, InstanceState::Starting)?;
     } else if instance.state != InstanceState::Starting {
-        anyhow::bail!("instance state {:?} cannot enter provisioning recovery", instance.state);
+        anyhow::bail!(
+            "instance state {:?} cannot enter provisioning recovery",
+            instance.state
+        );
     }
 
     let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
@@ -303,7 +406,9 @@ async fn provision_one(
     let guest_os = match instance.spec.guest_os.to_ascii_lowercase().as_str() {
         "linux" => GuestOs::Linux,
         "windows" => anyhow::bail!("Windows guest provisioning is not enabled on this backend yet"),
-        "macos" | "mac" => anyhow::bail!("macOS guests are unavailable on the generic Linux backend"),
+        "macos" | "mac" => {
+            anyhow::bail!("macOS guests are unavailable on the generic Linux backend")
+        }
         other => anyhow::bail!("unsupported guest OS for the initial backend: {other}"),
     };
     let config = VmConfig {
@@ -319,8 +424,14 @@ async fn provision_one(
             machine: "q35".into(),
             acceleration: "kvm".into(),
         },
-        storage: StorageConfig { disk: allocation.overlay_path.clone(), format: "qcow2".into() },
-        firmware: FirmwareConfig { kind: "bios".into(), secure_boot: false },
+        storage: StorageConfig {
+            disk: allocation.overlay_path.clone(),
+            format: "qcow2".into(),
+        },
+        firmware: FirmwareConfig {
+            kind: "bios".into(),
+            secure_boot: false,
+        },
     };
     config.validate_for_initial_backend()?;
 
@@ -329,20 +440,41 @@ async fn provision_one(
     match registry.get(instance_id.0) {
         Ok(record) if record.status == VmStatus::Running => {
             if !Runtime::is_running(&pidfile, &qmp_socket)? {
-                anyhow::bail!("runtime registry says the instance is running but its QEMU process is absent");
+                anyhow::bail!(
+                    "runtime registry says the instance is running but its QEMU process is absent"
+                );
             }
             let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
-            let guest_status = status.pointer("/return/status").and_then(serde_json::Value::as_str);
+            let guest_status = status
+                .pointer("/return/status")
+                .and_then(serde_json::Value::as_str);
             if !matches!(guest_status, Some("running" | "paused")) {
                 anyhow::bail!("existing QEMU process is not in a verified running state: {status}");
             }
-            tenancy.complete_provisioning_claim(operation_id, worker_id, &instance_id.to_string())?;
+            tenancy.complete_provisioning_claim(
+                operation_id,
+                worker_id,
+                &instance_id.to_string(),
+            )?;
             return Ok(());
         }
-        Ok(record) if matches!(record.status, VmStatus::Failed | VmStatus::Stopped | VmStatus::Defined) => {
-            registry.update_definition(instance_id.0, config.clone(), qmp_socket.clone(), pidfile.clone())?;
+        Ok(record)
+            if matches!(
+                record.status,
+                VmStatus::Failed | VmStatus::Stopped | VmStatus::Defined
+            ) =>
+        {
+            registry.update_definition(
+                instance_id.0,
+                config.clone(),
+                qmp_socket.clone(),
+                pidfile.clone(),
+            )?;
         }
-        Ok(record) => anyhow::bail!("runtime record is in non-recoverable provisioning state: {}", record.status.as_str()),
+        Ok(record) => anyhow::bail!(
+            "runtime record is in non-recoverable provisioning state: {}",
+            record.status.as_str()
+        ),
         Err(_) => {
             registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
         }
@@ -355,18 +487,21 @@ async fn provision_one(
     let start_pid = pidfile.clone();
     tokio::task::spawn_blocking(move || {
         Runtime::default().start(&start_config, &start_qmp, &start_pid)
-    }).await??;
+    })
+    .await??;
     Runtime::wait_for_socket(&qmp_socket, 100).await?;
     let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
-    let guest_status = status.pointer("/return/status").and_then(serde_json::Value::as_str);
+    let guest_status = status
+        .pointer("/return/status")
+        .and_then(serde_json::Value::as_str);
     if !matches!(guest_status, Some("running" | "paused")) {
         anyhow::bail!("QEMU did not reach a running state: {status}");
     }
 
     registry.transition(instance_id.0, VmStatus::Running, None)?;
-    if let Err(error) = tenancy.complete_provisioning_claim(
-        operation_id, worker_id, &instance_id.to_string(),
-    ) {
+    if let Err(error) =
+        tenancy.complete_provisioning_claim(operation_id, worker_id, &instance_id.to_string())
+    {
         let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
         let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
         return Err(error.into());

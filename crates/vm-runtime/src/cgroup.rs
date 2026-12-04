@@ -3,8 +3,11 @@
 //! Callers must supply a service-owned, delegated cgroup v2 subtree. This
 //! module never creates or modifies the global cgroup hierarchy.
 
-use anyhow::{bail, Context, Result};
-use std::{fs, path::{Path, PathBuf}};
+use anyhow::{Context, Result, bail};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CgroupLimits {
@@ -32,7 +35,10 @@ impl CgroupLimits {
             );
         }
         if self.pids_max < MIN_PIDS_MAX {
-            bail!("pids.max must be at least {MIN_PIDS_MAX}, got {}", self.pids_max);
+            bail!(
+                "pids.max must be at least {MIN_PIDS_MAX}, got {}",
+                self.pids_max
+            );
         }
         if self.cpu_quota_micros == 0 || self.cpu_period_micros == 0 {
             bail!("cpu quota and period must both be non-zero");
@@ -50,15 +56,25 @@ pub struct InstanceCgroup {
 }
 
 pub fn validate_delegated_root(root: &Path) -> Result<PathBuf> {
-    let root = root.canonicalize().context("canonicalizing delegated cgroup v2 root")?;
-    if !root.is_dir() { bail!("delegated cgroup root is not a directory"); }
+    let root = root
+        .canonicalize()
+        .context("canonicalizing delegated cgroup v2 root")?;
+    if !root.is_dir() {
+        bail!("delegated cgroup root is not a directory");
+    }
     let available = read_control(&root, "cgroup.controllers")?;
     let enabled = read_control(&root, "cgroup.subtree_control")?;
     for controller in ["cpu", "memory", "pids"] {
-        if !available.split_whitespace().any(|value| value == controller) {
+        if !available
+            .split_whitespace()
+            .any(|value| value == controller)
+        {
             bail!("cgroup v2 controller is unavailable: {controller}");
         }
-        if !enabled.split_whitespace().any(|value| value.trim_start_matches('+') == controller) {
+        if !enabled
+            .split_whitespace()
+            .any(|value| value.trim_start_matches('+') == controller)
+        {
             bail!("cgroup v2 controller is not enabled in delegated subtree: {controller}");
         }
     }
@@ -70,11 +86,14 @@ impl InstanceCgroup {
     /// The identifier must be a canonical UUID to prevent path traversal.
     pub fn create(root: &Path, instance_id: &str, limits: CgroupLimits) -> Result<Self> {
         let limits = limits.validate()?;
-        let parsed = uuid::Uuid::parse_str(instance_id).context("instance cgroup ID must be a UUID")?;
+        let parsed =
+            uuid::Uuid::parse_str(instance_id).context("instance cgroup ID must be a UUID")?;
         if parsed.to_string() != instance_id.to_ascii_lowercase() {
             bail!("instance cgroup ID must use canonical UUID form");
         }
-        let root = root.canonicalize().context("canonicalizing delegated cgroup root")?;
+        let root = root
+            .canonicalize()
+            .context("canonicalizing delegated cgroup root")?;
         let path = root.join(parsed.to_string());
         fs::create_dir(&path).context("creating instance cgroup")?;
         let result = (|| -> Result<()> {
@@ -97,28 +116,34 @@ impl InstanceCgroup {
     /// Move a verified QEMU process into this cgroup. The caller must ensure
     /// that the PID belongs to the expected QEMU instance.
     pub fn attach_pid(&self, pid: u32) -> Result<()> {
-        if pid == 0 { bail!("PID zero cannot be attached to an instance cgroup"); }
+        if pid == 0 {
+            bail!("PID zero cannot be attached to an instance cgroup");
+        }
         write_control(&self.path, "cgroup.procs", &pid.to_string())
             .context("attaching QEMU process to instance cgroup")
     }
 
     pub fn memory_current_bytes(&self) -> Result<u64> {
         read_control(&self.path, "memory.current")?
-            .parse().context("parsing cgroup memory.current")
+            .parse()
+            .context("parsing cgroup memory.current")
     }
 
     pub fn cpu_usage_usec(&self) -> Result<u64> {
         let stat = fs::read_to_string(self.path.join("cpu.stat"))?;
-        stat.lines().find_map(|line| {
-            let mut fields = line.split_whitespace();
-            (fields.next()? == "usage_usec").then(|| fields.next()?.parse().ok()).flatten()
-        }).context("cgroup cpu.stat has no valid usage_usec")
+        stat.lines()
+            .find_map(|line| {
+                let mut fields = line.split_whitespace();
+                (fields.next()? == "usage_usec")
+                    .then(|| fields.next()?.parse().ok())
+                    .flatten()
+            })
+            .context("cgroup cpu.stat has no valid usage_usec")
     }
 
     /// Request kernel-mediated termination of all processes in the cgroup.
     pub fn kill(&self) -> Result<()> {
-        write_control(&self.path, "cgroup.kill", "1")
-            .context("terminating instance cgroup")
+        write_control(&self.path, "cgroup.kill", "1").context("terminating instance cgroup")
     }
 
     /// Remove only an empty cgroup. The kernel rejects removal while tasks or
@@ -127,7 +152,9 @@ impl InstanceCgroup {
         fs::remove_dir(&self.path).context("removing empty instance cgroup")
     }
 
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 fn write_control(directory: &Path, name: &str, value: &str) -> Result<()> {
@@ -146,14 +173,26 @@ mod tests {
 
     #[test]
     fn rejects_invalid_resource_limits() {
-        assert!(CgroupLimits {
-            memory_max_bytes: 0, cpu_quota_micros: 100_000,
-            cpu_period_micros: 100_000, pids_max: 100,
-        }.validate().is_err());
-        assert!(CgroupLimits {
-            memory_max_bytes: 1024, cpu_quota_micros: 200_000,
-            cpu_period_micros: 100_000, pids_max: 100,
-        }.validate().is_err());
+        assert!(
+            CgroupLimits {
+                memory_max_bytes: 0,
+                cpu_quota_micros: 100_000,
+                cpu_period_micros: 100_000,
+                pids_max: 100,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            CgroupLimits {
+                memory_max_bytes: 1024,
+                cpu_quota_micros: 200_000,
+                cpu_period_micros: 100_000,
+                pids_max: 100,
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -162,8 +201,10 @@ mod tests {
             Path::new("/nonexistent"),
             "../escape",
             CgroupLimits {
-                memory_max_bytes: 1024, cpu_quota_micros: 100_000,
-                cpu_period_micros: 100_000, pids_max: 100,
+                memory_max_bytes: 1024,
+                cpu_quota_micros: 100_000,
+                cpu_period_micros: 100_000,
+                pids_max: 100,
             },
         );
         assert!(result.is_err());

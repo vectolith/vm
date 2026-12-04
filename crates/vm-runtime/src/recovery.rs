@@ -33,15 +33,19 @@ pub struct RecoveryReport {
 
 impl RecoveryReport {
     pub fn unresolved(&self) -> usize {
-        self.items.iter().filter(|item| matches!(
-            item.action,
-            RecoveryAction::ProcessStillStopping
-                | RecoveryAction::ProcessStateUnverified
-                | RecoveryAction::UnexpectedProcess
-        )).count()
+        self.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.action,
+                    RecoveryAction::ProcessStillStopping
+                        | RecoveryAction::ProcessStateUnverified
+                        | RecoveryAction::UnexpectedProcess
+                )
+            })
+            .count()
     }
 }
-
 
 /// Result for one tenant-scoped logical instance and its runtime binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,12 +67,20 @@ pub struct TenantRecoveryReport {
 
 impl TenantRecoveryReport {
     pub fn unresolved(&self) -> usize {
-        self.items.iter().filter(|item| matches!(
-            item.runtime_action,
-            RecoveryAction::ProcessStillStopping
-                | RecoveryAction::ProcessStateUnverified
-                | RecoveryAction::UnexpectedProcess
-        ) || item.detail.as_deref().is_some_and(|detail| detail.contains("was not applied"))).count()
+        self.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.runtime_action,
+                    RecoveryAction::ProcessStillStopping
+                        | RecoveryAction::ProcessStateUnverified
+                        | RecoveryAction::UnexpectedProcess
+                ) || item
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("was not applied"))
+            })
+            .count()
     }
 }
 
@@ -80,7 +92,8 @@ pub async fn recover_tenant_instances(
     store: &TenancyStore,
     registry: &Registry,
 ) -> Result<TenantRecoveryReport> {
-    let bindings = store.list_bound_instances()
+    let bindings = store
+        .list_bound_instances()
         .context("listing tenant instances with runtime bindings")?;
     let mut report = TenantRecoveryReport::default();
 
@@ -96,7 +109,9 @@ pub async fn recover_tenant_instances(
                     runtime_action: RecoveryAction::ProcessStateUnverified,
                     logical_state_before: instance.state,
                     logical_state_after: instance.state,
-                    detail: Some(format!("persisted runtime ID is not a valid runtime UUID: {error}")),
+                    detail: Some(format!(
+                        "persisted runtime ID is not a valid runtime UUID: {error}"
+                    )),
                 });
                 continue;
             }
@@ -120,7 +135,8 @@ pub async fn recover_tenant_instances(
         };
 
         let runtime_item = recover_one(registry, record).await?;
-        let refreshed = registry.get(runtime_uuid)
+        let refreshed = registry
+            .get(runtime_uuid)
             .context("reading runtime state after reconciliation")?;
         let steps = logical_recovery_steps(instance.state, refreshed.status);
 
@@ -138,7 +154,9 @@ pub async fn recover_tenant_instances(
                 Err(error) => {
                     detail = Some(format!(
                         "{}; logical instance transition to {:?} was not applied: {}",
-                        detail.unwrap_or_default(), next, error
+                        detail.unwrap_or_default(),
+                        next,
+                        error
                     ));
                     break;
                 }
@@ -192,15 +210,20 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 
     if !running {
         let (next, action) = match previous_status {
-            VmStatus::Starting | VmStatus::Running =>
-                (Some(VmStatus::Failed), RecoveryAction::MarkedFailed),
+            VmStatus::Starting | VmStatus::Running => {
+                (Some(VmStatus::Failed), RecoveryAction::MarkedFailed)
+            }
             VmStatus::Stopping => (Some(VmStatus::Stopped), RecoveryAction::MarkedStopped),
             _ => (None, RecoveryAction::AlreadyHealthy),
         };
         if let Some(next) = next {
-            registry.transition(record.config.vm.uuid, next, Some(
-                "recovery detected that the QEMU process is no longer running".into()
-            )).context("persisting recovered VM state")?;
+            registry
+                .transition(
+                    record.config.vm.uuid,
+                    next,
+                    Some("recovery detected that the QEMU process is no longer running".into()),
+                )
+                .context("persisting recovered VM state")?;
             return Ok(RecoveryItem {
                 vm_id,
                 previous_status,
@@ -223,7 +246,9 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
                 vm_id,
                 previous_status,
                 action: RecoveryAction::ProcessStateUnverified,
-                detail: Some(format!("QEMU process exists but QMP verification failed: {error}")),
+                detail: Some(format!(
+                    "QEMU process exists but QMP verification failed: {error}"
+                )),
             });
         }
     };
@@ -231,13 +256,17 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 
     match previous_status {
         VmStatus::Starting if matches!(guest_status, Some("running" | "paused")) => {
-            registry.transition(record.config.vm.uuid, VmStatus::Running, None)
+            registry
+                .transition(record.config.vm.uuid, VmStatus::Running, None)
                 .context("promoting recovered VM to running")?;
             Ok(RecoveryItem {
                 vm_id,
                 previous_status,
                 action: RecoveryAction::PromotedToRunning,
-                detail: Some(format!("QMP reports guest status {}", guest_status.unwrap())),
+                detail: Some(format!(
+                    "QMP reports guest status {}",
+                    guest_status.unwrap()
+                )),
             })
         }
         VmStatus::Running if matches!(guest_status, Some("running" | "paused")) => {
@@ -245,7 +274,10 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
                 vm_id,
                 previous_status,
                 action: RecoveryAction::AlreadyHealthy,
-                detail: Some(format!("QMP reports guest status {}", guest_status.unwrap())),
+                detail: Some(format!(
+                    "QMP reports guest status {}",
+                    guest_status.unwrap()
+                )),
             })
         }
         VmStatus::Stopping => Ok(RecoveryItem {
@@ -267,23 +299,28 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
     }
 }
 
-
-fn logical_recovery_steps(
-    logical: InstanceState,
-    runtime: VmStatus,
-) -> Vec<InstanceState> {
+fn logical_recovery_steps(logical: InstanceState, runtime: VmStatus) -> Vec<InstanceState> {
     match runtime {
-        VmStatus::Running if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
-            vec![InstanceState::Ready],
-        VmStatus::Stopped if logical == InstanceState::Stopping =>
-            vec![InstanceState::Stopped],
-        VmStatus::Failed if logical == InstanceState::Ready =>
-            vec![InstanceState::Recovering, InstanceState::Failed],
-        VmStatus::Failed if matches!(
-            logical,
-            InstanceState::Provisioning | InstanceState::Starting
-                | InstanceState::Busy | InstanceState::Recovering
-        ) => vec![InstanceState::Failed],
+        VmStatus::Running
+            if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
+        {
+            vec![InstanceState::Ready]
+        }
+        VmStatus::Stopped if logical == InstanceState::Stopping => vec![InstanceState::Stopped],
+        VmStatus::Failed if logical == InstanceState::Ready => {
+            vec![InstanceState::Recovering, InstanceState::Failed]
+        }
+        VmStatus::Failed
+            if matches!(
+                logical,
+                InstanceState::Provisioning
+                    | InstanceState::Starting
+                    | InstanceState::Busy
+                    | InstanceState::Recovering
+            ) =>
+        {
+            vec![InstanceState::Failed]
+        }
         _ => Vec::new(),
     }
 }

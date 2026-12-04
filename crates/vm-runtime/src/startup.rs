@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use vm_state::{Registry, TenancyStore};
 
 use crate::recovery::{
-    recover_registry, recover_tenant_instances, RecoveryReport, TenantRecoveryReport,
+    RecoveryReport, TenantRecoveryReport, recover_registry, recover_tenant_instances,
 };
 
 /// Startup is not ready until both runtime and tenant state reconciliation finish.
@@ -52,7 +52,11 @@ pub async fn reconcile_before_ready(
         StartupReadiness::Blocked
     };
 
-    Ok(StartupRecoveryReport { runtime, tenants, readiness })
+    Ok(StartupRecoveryReport {
+        runtime,
+        tenants,
+        readiness,
+    })
 }
 
 #[cfg(test)]

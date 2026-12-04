@@ -5,16 +5,22 @@ use uuid::Uuid;
 
 macro_rules! define_id {
     ($name:ident) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
 
         impl $name {
-            pub fn new() -> Self { Self(Uuid::new_v4()) }
+            pub fn new() -> Self {
+                Self(Uuid::new_v4())
+            }
         }
 
         impl Default for $name {
-            fn default() -> Self { Self::new() }
+            fn default() -> Self {
+                Self::new()
+            }
         }
 
         impl fmt::Display for $name {
@@ -106,13 +112,24 @@ impl ManagedImage {
     }
 
     pub fn validate(&self) -> Result<(), TenancyError> {
-        if self.reference.trim().is_empty() || self.reference.len() > 160
-            || !self.reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
-        { return Err(TenancyError::InvalidImageReference); }
-        if self.guest_os.trim().is_empty() || self.format != "qcow2"
-            || self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            || !self.backing_path.is_absolute() || self.virtual_size_bytes == 0
-        { return Err(TenancyError::InvalidManagedImage); }
+        if self.reference.trim().is_empty()
+            || self.reference.len() > 160
+            || !self
+                .reference
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+        {
+            return Err(TenancyError::InvalidImageReference);
+        }
+        if self.guest_os.trim().is_empty()
+            || self.format != "qcow2"
+            || self.sha256.len() != 64
+            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || !self.backing_path.is_absolute()
+            || self.virtual_size_bytes == 0
+        {
+            return Err(TenancyError::InvalidManagedImage);
+        }
         Ok(())
     }
 }
@@ -211,8 +228,12 @@ pub enum TenancyError {
 
 impl Application {
     pub fn validate(&self) -> Result<(), TenancyError> {
-        if self.name.trim().is_empty() { return Err(TenancyError::EmptyApplicationName); }
-        if self.external_key.trim().is_empty() { return Err(TenancyError::EmptyApplicationKey); }
+        if self.name.trim().is_empty() {
+            return Err(TenancyError::EmptyApplicationName);
+        }
+        if self.external_key.trim().is_empty() {
+            return Err(TenancyError::EmptyApplicationKey);
+        }
         Ok(())
     }
 }
@@ -228,15 +249,21 @@ impl Tenant {
 
 impl WorkloadIdentity {
     pub fn validate(&self) -> Result<(), TenancyError> {
-        if self.name.trim().is_empty() { return Err(TenancyError::EmptyWorkloadName); }
+        if self.name.trim().is_empty() {
+            return Err(TenancyError::EmptyWorkloadName);
+        }
         Ok(())
     }
 }
 
 impl InstanceSpec {
     pub fn validate(&self) -> Result<(), TenancyError> {
-        if self.profile.trim().is_empty() { return Err(TenancyError::EmptyProfile); }
-        if self.guest_os.trim().is_empty() { return Err(TenancyError::EmptyGuestOs); }
+        if self.profile.trim().is_empty() {
+            return Err(TenancyError::EmptyProfile);
+        }
+        if self.guest_os.trim().is_empty() {
+            return Err(TenancyError::EmptyGuestOs);
+        }
         if self.image_reference.trim().is_empty() {
             return Err(TenancyError::EmptyImageReference);
         }
@@ -315,15 +342,24 @@ mod tests {
 
         let mut wrong_os = spec();
         wrong_os.guest_os = "windows".into();
-        assert_eq!(image.validate_for_instance(&wrong_os), Err(TenancyError::ImageGuestOsMismatch));
+        assert_eq!(
+            image.validate_for_instance(&wrong_os),
+            Err(TenancyError::ImageGuestOsMismatch)
+        );
 
         let mut too_small = spec();
         too_small.resources.disk_capacity_bytes = image.virtual_size_bytes - 1;
-        assert_eq!(image.validate_for_instance(&too_small), Err(TenancyError::ImageExceedsRequestedCapacity));
+        assert_eq!(
+            image.validate_for_instance(&too_small),
+            Err(TenancyError::ImageExceedsRequestedCapacity)
+        );
 
         let mut wrong_reference = spec();
         wrong_reference.image_reference = "image:other".into();
-        assert_eq!(image.validate_for_instance(&wrong_reference), Err(TenancyError::ImageReferenceMismatch));
+        assert_eq!(
+            image.validate_for_instance(&wrong_reference),
+            Err(TenancyError::ImageReferenceMismatch)
+        );
     }
 
     #[test]
@@ -357,7 +393,10 @@ mod tests {
             tenant_id: tenant.id,
             provisioning_key: "request-1".into(),
         };
-        assert_eq!(owner.validate_tenant(&tenant), Err(TenancyError::TenantApplicationMismatch));
+        assert_eq!(
+            owner.validate_tenant(&tenant),
+            Err(TenancyError::TenantApplicationMismatch)
+        );
     }
 
     #[test]
