@@ -7,7 +7,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadIdentity, WorkloadId,
 };
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -184,7 +184,7 @@ impl TenancyStore {
         let tx = conn.transaction()?;
         let enabled: Option<i64> = tx.query_row("SELECT enabled FROM applications WHERE id = ?1", [application_id.to_string()], |row| row.get(0)).optional()?;
         match enabled { None => return Err(TenancyStoreError::NotFound), Some(0) => return Err(TenancyStoreError::Disabled), Some(_) => {} }
-        tx.execute("INSERT INTO application_credentials (key_digest, application_id, created_at_unix) VALUES (?1, ?2, ?3)", params![digest, application_id.to_string(), now_unix()])?;
+        tx.execute("INSERT INTO application_credentials (key_digest, application_id, created_at_unix) VALUES (?1, ?2, ?3)", params![digest, application_id.to_string(), to_sql_u64(now_unix())])?;
         tx.commit()?;
         Ok(())
     }
@@ -354,12 +354,13 @@ impl TenancyStore {
             error: None,
         };
         tx.execute(
-            "INSERT INTO operations
-             (id, application_id, tenant_id, instance_id, status, document)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![operation.id.to_string(), application_id.to_string(),
-                tenant_id.to_string(), instance.id.to_string(),
-                "accepted", serde_json::to_string(&operation)?],
+                "INSERT INTO operations
+                 (id, application_id, tenant_id, instance_id, status, document, created_at_unix, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![operation.id.to_string(), application_id.to_string(),
+                    tenant_id.to_string(), instance.id.to_string(),
+                    "accepted", serde_json::to_string(&operation)?,
+                    to_sql_u64(now), operation.kind.clone()],
         )?;
         tx.commit()?;
         Ok(instance)
@@ -404,7 +405,7 @@ impl TenancyStore {
             "SELECT document FROM operations WHERE id = ?1 AND instance_id = ?2
              AND kind = 'provision_instance' AND status = 'running'
              AND lease_owner = ?3 AND lease_expires_at_unix > ?4",
-            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, to_sql_u64(now)],
             |row| row.get(0),
         ).optional()?;
         if operation_document.is_none() {
@@ -421,8 +422,10 @@ impl TenancyStore {
             return Err(TenancyStoreError::Validation("allocation capacity must equal the instance disk capacity".into()));
         }
         tx.execute(
-            "INSERT INTO disk_allocations (instance_id, status, document) VALUES (?1, 'reserved', ?2)",
-            params![instance_id.to_string(), serde_json::to_string(&allocation)?],
+            "INSERT INTO disk_allocations (instance_id, status, document, created_at_unix)
+             VALUES (?1, 'reserved', ?2, ?3)",
+            params![instance_id.to_string(), serde_json::to_string(&allocation)?,
+                to_sql_u64(now_unix())],
         ).map_err(|error| {
             if matches!(error, rusqlite::Error::SqliteFailure(ref e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation) {
                 TenancyStoreError::DiskAllocationExists
@@ -460,7 +463,7 @@ impl TenancyStore {
             "SELECT vcpus, memory_mib, disk_bytes, compute_active, disk_active
              FROM instance_capacity_reservations WHERE instance_id = ?1",
             [instance_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| Ok((row.get(0)?, from_sql_u64(row.get::<_, i64>(1)?), from_sql_u64(row.get::<_, i64>(2)?), row.get(3)?, row.get(4)?)),
         ).optional()?;
         if let Some((old_vcpus, old_memory, old_disk, compute_active, disk_active)) = existing {
             if old_vcpus != vcpus || old_memory != memory_mib || old_disk != disk_bytes {
@@ -508,7 +511,7 @@ impl TenancyStore {
             "INSERT INTO instance_capacity_reservations
              (instance_id, vcpus, memory_mib, disk_bytes, compute_active, disk_active)
              VALUES (?1, ?2, ?3, ?4, 1, 1)",
-            params![instance_id.to_string(), vcpus, memory_mib, disk_bytes],
+            params![instance_id.to_string(), vcpus, to_sql_u64(memory_mib), to_sql_u64(disk_bytes)],
         )?;
         tx.commit()?;
         Ok(CapacityReservation {
@@ -566,7 +569,7 @@ impl TenancyStore {
             "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
              AND kind = 'provision_instance' AND status = 'running'
              AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
-            params![operation_id.to_string(), instance_id.to_string(), worker_id, now],
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, to_sql_u64(now)],
             |row| row.get(0),
         )?;
         if !operation_exists { return Err(TenancyStoreError::OperationClaimLost); }
@@ -823,7 +826,7 @@ impl TenancyStore {
                 InstanceState::Failed => OperationStatus::Failed,
                 InstanceState::Provisioning | InstanceState::Starting | InstanceState::Recovering =>
                     OperationStatus::Running,
-                InstanceState::Busy | InstanceState::Stopping => operation.status,
+                InstanceState::Busy | InstanceState::Stopping | InstanceState::Deleting => operation.status,
             };
             tx.execute(
                 "UPDATE operations SET status = ?1, document = ?2 WHERE id = ?3",
@@ -854,7 +857,7 @@ impl TenancyStore {
             "SELECT id, document FROM operations
              WHERE status = 'accepted' OR (status = 'running' AND lease_expires_at_unix <= ?1)
              ORDER BY created_at_unix, rowid LIMIT 1",
-            [now], |row| Ok((row.get(0)?, row.get(1)?)),
+            [to_sql_u64(now)], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
         let Some((operation_id, document)) = candidate else {
             tx.commit()?;
@@ -867,8 +870,8 @@ impl TenancyStore {
         }
         let expires = now.saturating_add(lease_seconds);
         let attempt: u64 = tx.query_row(
-            "SELECT attempt_count + 1 FROM operations WHERE id = ?1", [&operation_id],
-            |row| row.get(0),
+                "SELECT attempt_count + 1 FROM operations WHERE id = ?1", [&operation_id],
+                |row| Ok(from_sql_u64(row.get::<_, i64>(0)?)),
         )?;
         operation.status = OperationStatus::Running;
         operation.updated_at_unix = now;
@@ -877,7 +880,7 @@ impl TenancyStore {
             "UPDATE operations SET status = 'running', document = ?1,
              lease_owner = ?2, lease_expires_at_unix = ?3, attempt_count = ?4
              WHERE id = ?5",
-            params![serde_json::to_string(&operation)?, worker_id, expires, attempt, operation_id],
+            params![serde_json::to_string(&operation)?, worker_id, to_sql_u64(expires), to_sql_u64(attempt), operation_id],
         )?;
         tx.commit()?;
         Ok(Some(OperationClaim { operation, lease_owner: worker_id.to_owned(),
@@ -904,7 +907,7 @@ impl TenancyStore {
             "UPDATE operations SET lease_expires_at_unix = ?1
              WHERE id = ?2 AND status = 'running' AND lease_owner = ?3
                AND lease_expires_at_unix > ?4",
-            params![expires, operation_id.to_string(), worker_id, now],
+            params![to_sql_u64(expires), operation_id.to_string(), worker_id, to_sql_u64(now)],
         )?;
         if changed != 1 { return Err(TenancyStoreError::OperationClaimLost); }
         tx.commit()?;
@@ -924,7 +927,7 @@ impl TenancyStore {
         let document: Option<String> = tx.query_row(
             "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
              AND status = 'running' AND lease_expires_at_unix > ?3",
-            params![operation_id.to_string(), worker_id, now], |row| row.get(0),
+            params![operation_id.to_string(), worker_id, to_sql_u64(now)], |row| row.get(0),
         ).optional()?;
         let Some(document) = document else { tx.commit()?; return Ok(false); };
         let mut operation: ProvisioningOperation = serde_json::from_str(&document)?;
@@ -933,7 +936,7 @@ impl TenancyStore {
         let changed = tx.execute(
             "UPDATE operations SET status = 'accepted', document = ?1,
              lease_owner = NULL, lease_expires_at_unix = 0 WHERE id = ?2 AND lease_owner = ?3 AND lease_expires_at_unix > ?4",
-            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now],
+            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, to_sql_u64(now)],
         )?;
         tx.commit()?;
         Ok(changed == 1)
@@ -960,7 +963,7 @@ impl TenancyStore {
         let document: Option<String> = tx.query_row(
             "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
              AND status = 'running' AND lease_expires_at_unix > ?3",
-            params![operation_id.to_string(), worker_id, now], |row| row.get(0),
+            params![operation_id.to_string(), worker_id, to_sql_u64(now)], |row| row.get(0),
         ).optional()?;
         let mut operation: ProvisioningOperation = serde_json::from_str(
             &document.ok_or(TenancyStoreError::OperationClaimLost)?
@@ -993,7 +996,7 @@ impl TenancyStore {
              lease_expires_at_unix = 0 WHERE id = ?3 AND status = 'running'
              AND lease_owner = ?4 AND lease_expires_at_unix > ?5",
             params![if next == InstanceState::Ready { "succeeded" } else { "failed" },
-                serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now],
+                serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, to_sql_u64(now)],
         )?;
         if changed != 1 { return Err(TenancyStoreError::OperationClaimLost); }
         tx.commit()?;
@@ -1012,7 +1015,7 @@ impl TenancyStore {
             "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
              AND kind = 'provision_instance' AND status = 'running'
              AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
-            params![operation_id.to_string(), instance_id.to_string(), worker_id, now_unix()],
+            params![operation_id.to_string(), instance_id.to_string(), worker_id, to_sql_u64(now_unix())],
             |row| row.get(0),
         )?;
         if owned { Ok(()) } else { Err(TenancyStoreError::OperationClaimLost) }
@@ -1035,7 +1038,7 @@ impl TenancyStore {
         let operation_document: Option<String> = tx.query_row(
             "SELECT document FROM operations WHERE id = ?1 AND kind = 'provision_instance'
              AND status = 'running' AND lease_owner = ?2 AND lease_expires_at_unix > ?3",
-            params![operation_id.to_string(), worker_id, now],
+            params![operation_id.to_string(), worker_id, to_sql_u64(now)],
             |row| row.get(0),
         ).optional()?;
         let operation: ProvisioningOperation = serde_json::from_str(
@@ -1085,7 +1088,7 @@ impl TenancyStore {
         let operation_document: Option<String> = tx.query_row(
             "SELECT document FROM operations WHERE id = ?1 AND kind = 'provision_instance'
              AND status = 'running' AND lease_owner = ?2 AND lease_expires_at_unix > ?3",
-            params![operation_id.to_string(), worker_id, now],
+            params![operation_id.to_string(), worker_id, to_sql_u64(now)],
             |row| row.get(0),
         ).optional()?;
         let mut operation: ProvisioningOperation = serde_json::from_str(
@@ -1144,7 +1147,7 @@ impl TenancyStore {
                  (instance_id, application_id, tenant_id, runtime_vm_id, created_at_unix)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![instance.id.to_string(), operation.application_id.to_string(),
-                    operation.tenant_id.to_string(), runtime_vm_id, now],
+                    operation.tenant_id.to_string(), runtime_vm_id, to_sql_u64(now)],
             )?;
         }
         instance.state = InstanceState::Ready;
@@ -1161,7 +1164,7 @@ impl TenancyStore {
              lease_owner = NULL, lease_expires_at_unix = 0
              WHERE id = ?2 AND status = 'running' AND lease_owner = ?3
                AND lease_expires_at_unix > ?4",
-            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, now],
+            params![serde_json::to_string(&operation)?, operation_id.to_string(), worker_id, to_sql_u64(now)],
         )?;
         if changed != 1 { return Err(TenancyStoreError::OperationClaimLost); }
         tx.commit()?;
@@ -1202,7 +1205,7 @@ impl TenancyStore {
                 runtime_vm_id: existing_id,
                 created_at_unix: tx.query_row(
                     "SELECT created_at_unix FROM runtime_bindings WHERE instance_id = ?1",
-                    [instance_id.to_string()], |row| row.get::<_, u64>(0),
+                    [instance_id.to_string()], |row| Ok(from_sql_u64(row.get::<_, i64>(0)?)),
                 )?,
             };
             tx.commit()?;
@@ -1225,7 +1228,7 @@ impl TenancyStore {
              (instance_id, application_id, tenant_id, runtime_vm_id, created_at_unix)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![instance_id.to_string(), application_id.to_string(),
-                tenant_id.to_string(), runtime_vm_id, binding.created_at_unix],
+                tenant_id.to_string(), runtime_vm_id, to_sql_u64(binding.created_at_unix)],
         )?;
         tx.commit()?;
         Ok(binding)
@@ -1245,7 +1248,7 @@ impl TenancyStore {
             |row| Ok(RuntimeBinding {
                 application_id, tenant_id, instance_id,
                 runtime_vm_id: row.get(0)?,
-                created_at_unix: row.get(1)?,
+                created_at_unix: from_sql_u64(row.get::<_, i64>(1)?),
             }),
         ).optional()?.ok_or(TenancyStoreError::NotFound)
     }
@@ -1268,7 +1271,7 @@ impl TenancyStore {
             let tenant_id: String = row.get(2)?;
             let instance_id: String = row.get(3)?;
             let runtime_vm_id: String = row.get(4)?;
-            let created_at_unix: u64 = row.get(5)?;
+            let created_at_unix: u64 = from_sql_u64(row.get::<_, i64>(5)?);
             Ok((document, application_id, tenant_id, instance_id, runtime_vm_id, created_at_unix))
         })?;
         let mut result = Vec::new();
@@ -1409,22 +1412,44 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
         connection.execute_batch("CREATE INDEX tenants_application_subject_idx ON tenants(application_id, external_subject); PRAGMA user_version = 5;")?;
     }
 
-    if version < 6 {
-        connection.execute_batch(
-            "ALTER TABLE operations ADD COLUMN lease_owner TEXT;
-             ALTER TABLE operations ADD COLUMN lease_expires_at_unix INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE operations ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0;
-             CREATE INDEX operations_claim_idx ON operations(status, lease_expires_at_unix, created_at_unix);
-             PRAGMA user_version = 6;"
-        )?;
-    }
+        if version < 6 {
+            // Applying these statements one by one keeps a half-migrated database
+            // recoverable: a database that already has some of the columns still
+            // reaches version 6 instead of failing on a duplicate column.
+            let tx = connection.unchecked_transaction()?;
+            let existing: Vec<String> = {
+                let mut stmt = tx.prepare("PRAGMA table_info(operations)")?;
+                let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                names.collect::<Result<Vec<_>, _>>()?
+            };
+            for (column, ddl) in [
+                ("lease_owner", "ALTER TABLE operations ADD COLUMN lease_owner TEXT"),
+                ("lease_expires_at_unix",
+                 "ALTER TABLE operations ADD COLUMN lease_expires_at_unix INTEGER NOT NULL DEFAULT 0"),
+                ("attempt_count",
+                 "ALTER TABLE operations ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"),
+                ("created_at_unix",
+                 "ALTER TABLE operations ADD COLUMN created_at_unix INTEGER NOT NULL DEFAULT 0"),
+                ("kind", "ALTER TABLE operations ADD COLUMN kind TEXT NOT NULL DEFAULT ''"),
+            ] {
+                if !existing.iter().any(|name| name == column) {
+                    tx.execute_batch(ddl)?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS operations_claim_idx
+                 ON operations(status, lease_expires_at_unix, created_at_unix);
+                 PRAGMA user_version = 6;"
+            )?;
+            tx.commit()?;
+        }
 
     if version < 7 {
         connection.execute_batch("CREATE TABLE image_catalog (reference TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), document TEXT NOT NULL); PRAGMA user_version = 7;")?;
     }
 
     if version < 8 {
-        connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); CREATE UNIQUE INDEX disk_allocations_overlay_path_idx ON disk_allocations(json_extract(document, '$.overlay_path')); PRAGMA user_version = 8;")?;
+        connection.execute_batch("CREATE TABLE disk_allocations (instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id), status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'allocated', 'failed')), document TEXT NOT NULL, created_at_unix INTEGER NOT NULL DEFAULT 0); CREATE INDEX disk_allocations_status_idx ON disk_allocations(status); CREATE UNIQUE INDEX disk_allocations_overlay_path_idx ON disk_allocations(json_extract(document, '$.overlay_path')); PRAGMA user_version = 8;")?;
     }
 
     if version < 9 {
@@ -1456,10 +1481,28 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
              WHERE CAST(json_extract(i.document, '$.spec.resources.vcpus') AS INTEGER) > 0
                AND CAST(json_extract(i.document, '$.spec.resources.memory_mib') AS INTEGER) > 0
                AND CAST(json_extract(i.document, '$.spec.resources.disk_capacity_bytes') AS INTEGER) > 0;
-             PRAGMA user_version = 9;
-             COMMIT;"
-        )?;
-    }
+                 PRAGMA user_version = 9;
+                 COMMIT;"
+            )?;
+        }
+
+        if version < 10 {
+            // disk_allocations is read back in reservation order, so the
+            // timestamp it orders by has to exist as a real column.
+            let tx = connection.unchecked_transaction()?;
+            let has_column: bool = {
+                let mut stmt = tx.prepare("PRAGMA table_info(disk_allocations)")?;
+                let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                names.collect::<Result<Vec<_>, _>>()?.iter().any(|name| name == "created_at_unix")
+            };
+            if !has_column {
+                tx.execute_batch(
+                    "ALTER TABLE disk_allocations ADD COLUMN created_at_unix INTEGER NOT NULL DEFAULT 0"
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 10;")?;
+            tx.commit()?;
+        }
 
     Ok(())
 }
@@ -1493,6 +1536,16 @@ fn valid_instance_transition(from: InstanceState, to: InstanceState) -> bool {
 
 fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// SQLite stores integers as i64; rusqlite does not map u64. These convert at the
+/// database boundary so domain types can stay unsigned.
+fn to_sql_u64(value: u64) -> i64 {
+    value as i64
+}
+
+fn from_sql_u64(value: i64) -> u64 {
+    value as u64
 }
 
 #[cfg(test)]

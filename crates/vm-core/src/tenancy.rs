@@ -55,11 +55,11 @@ pub struct Tenant {
 /// Resource ceilings requested for a tenant instance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResourceProfile {
+    /// Maximum number of concurrently running guest processes/tasks is enforced
+    /// separately by the execution service; this is the VM vCPU ceiling.
     pub vcpus: u32,
     pub memory_mib: u64,
     pub disk_capacity_bytes: u64,
-    /// Maximum number of concurrently running guest processes/tasks is enforced
-    /// separately by the execution service; this is the VM vCPU ceiling.
 }
 
 /// Desired instance configuration. Host paths and QEMU arguments are deliberately

@@ -61,6 +61,12 @@ fn default_acceleration() -> String { "kvm".into() }
 fn default_disk_format() -> String { "qcow2".into() }
 fn default_firmware() -> String { "bios".into() }
 
+impl Default for FirmwareConfig {
+    fn default() -> Self {
+        Self { kind: default_firmware(), secure_boot: false }
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("VM name cannot be empty")] EmptyName,

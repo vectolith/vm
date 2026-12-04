@@ -14,13 +14,31 @@ pub struct CgroupLimits {
     pub pids_max: u64,
 }
 
+/// Smallest memory limit accepted for an instance cgroup. A guest cannot make
+/// progress below this, and the kernel would accept values that only fail later
+/// inside QEMU, so the floor is enforced here instead.
+pub const MIN_MEMORY_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Smallest pids limit accepted: a QEMU instance plus its vCPU threads cannot
+/// run with fewer tasks than this.
+pub const MIN_PIDS_MAX: u64 = 8;
+
 impl CgroupLimits {
     pub fn validate(self) -> Result<Self> {
-        if self.memory_max_bytes == 0 || self.cpu_quota_micros == 0
-            || self.cpu_period_micros == 0 || self.pids_max == 0
-            || self.cpu_quota_micros > self.cpu_period_micros.saturating_mul(1024)
-        {
-            bail!("invalid cgroup resource limits");
+        if self.memory_max_bytes < MIN_MEMORY_MAX_BYTES {
+            bail!(
+                "memory.max must be at least {MIN_MEMORY_MAX_BYTES} bytes, got {}",
+                self.memory_max_bytes
+            );
+        }
+        if self.pids_max < MIN_PIDS_MAX {
+            bail!("pids.max must be at least {MIN_PIDS_MAX}, got {}", self.pids_max);
+        }
+        if self.cpu_quota_micros == 0 || self.cpu_period_micros == 0 {
+            bail!("cpu quota and period must both be non-zero");
+        }
+        if self.cpu_quota_micros > self.cpu_period_micros.saturating_mul(1024) {
+            bail!("cpu quota exceeds 1024 CPUs worth of period budget");
         }
         Ok(self)
     }

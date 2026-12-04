@@ -109,6 +109,7 @@ pub async fn run(
                     } else {
                         match (runtime_record.as_ref(), Runtime::is_running(&pidfile, &qmp_socket)) {
                         (None, Ok(false)) if !pidfile.exists() && !qmp_socket.exists() => true,
+                        (None, Ok(false)) => false,
                         (Some(record), Ok(false))
                             if !matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) => true,
                         (Some(_), Ok(false)) | (_, Err(_)) => false,
