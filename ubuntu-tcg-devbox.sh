@@ -315,6 +315,9 @@ fs_setup:
     overwrite: false
 mounts:
   - [ /dev/vdb1, /work, ext4, "defaults,nofail", "0", "2" ]
+runcmd:
+  - [ mkdir, -p, /work/logs ]
+  - [ chown, -R, ${GUEST_USER}:${GUEST_USER}, /work ]
 write_files:
   - path: /usr/local/bin/vm-task
     owner: root:root
@@ -549,12 +552,12 @@ verify_vm() {
 
   for command in "${checks[@]}"; do
     set +e
-    output="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$target" "$command" 2>&1)"
-    rc=$?
-    set -e
-    if [[ "$command" == "systemctl is-active ssh" && "$output" != "active" ]]; then
-      rc=1
-    fi
+        # LogLevel=ERROR keeps ssh's host-key warning out of the captured output.
+        # The ssh exit status already carries the remote command's status, so no
+        # string matching on output is needed (it broke on socket-activated ssh).
+        output="$(ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$target" "$command" 2>&1)"
+        rc=$?
+        set -e
     if (( rc == 0 )); then
       say "PASS: $command"
     else
