@@ -310,16 +310,20 @@ disk_setup:
     table_type: gpt
     layout: true
     overwrite: false
-fs_setup:
-  - label: work
-    filesystem: ext4
-    device: /dev/vdb1
-    partition: none
-    overwrite: false
+bootcmd:
+  - |
+    set -e
+    if [ ! -b /dev/vdb1 ]; then
+      exit 0
+    fi
+    if ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
+      mkfs.ext4 -L work -F /dev/vdb1
+    fi
 mounts:
   - [ /dev/vdb1, /work, ext4, "defaults,nofail", "0", "2" ]
 runcmd:
   - [ mkdir, -p, /work/logs ]
+  - [ sh, -c, "mountpoint -q /work || mount /dev/vdb1 /work" ]
   - [ chown, -R, ${GUEST_USER}:${GUEST_USER}, /work ]
 write_files:
   - path: /usr/local/bin/vm-task
