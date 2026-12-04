@@ -305,7 +305,7 @@ packages:
   - rsync
   - ripgrep
   - htop
-    bootcmd:
+bootcmd:
   - |
     set -e
     if [ ! -b /dev/vdb1 ]; then
@@ -386,6 +386,9 @@ EOF
 }
 
 prepare() {
+  if [[ -n "$(vm_pids)" ]]; then
+    die "VM ${VM_NAME} is running (pid $(vm_pids | tr '\n' ' ')); run stop first so the disk images are not locked."
+  fi
   check_tools_for_prepare
   preflight || say "Preflight reported optional limitations; continuing where required tools exist."
   ensure_ssh_key
@@ -579,13 +582,43 @@ verify_vm() {
   fi
   say "VERIFY PASSED."
 }
+vm_pids() {
+  pgrep -f "qemu-system-x86_64 .*-name ${VM_NAME}( |\$)" 2>/dev/null || true
+}
+
+kill_stray_qemu() {
+  local pids
+  pids="$(vm_pids)"
+  [[ -n "$pids" ]] || return 0
+  say "Stopping QEMU process(es) for ${VM_NAME} not tracked by the PID file: ${pids//$'\n'/ }"
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  for _ in $(seq 1 15); do
+    [[ -n "$(vm_pids)" ]] || break
+    sleep 1
+  done
+  pids="$(vm_pids)"
+  if [[ -n "$pids" ]]; then
+    say "Process(es) ignored SIGTERM; sending SIGKILL."
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null || true
+    sleep 1
+  fi
+  rm -f "$QMP_SOCK"
+}
+
 stop_vm() {
-  if [[ ! -f "$PIDFILE" ]]; then say "No PID file; VM is not recorded as running."; return 0; fi
+  if [[ ! -f "$PIDFILE" ]]; then
+    say "No PID file; VM is not recorded as running."
+    kill_stray_qemu
+    return 0
+  fi
   local pid
   pid="$(cat "$PIDFILE")"
   if ! kill -0 "$pid" 2>/dev/null; then
     say "Stale PID file; removing it."
     rm -f "$PIDFILE" "$QMP_SOCK"
+    kill_stray_qemu
     return 0
   fi
   say "Requesting graceful ACPI shutdown via QMP."
@@ -601,13 +634,21 @@ stop_vm() {
     kill -0 "$pid" 2>/dev/null || break
     sleep 1
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    say "Guest did not stop within 30s; leaving process alive rather than force-killing by default."
-    return 1
-  fi
-  rm -f "$PIDFILE" "$QMP_SOCK"
-  say "VM stopped."
-}
+      if kill -0 "$pid" 2>/dev/null; then
+        say "Guest did not stop within 30s; sending SIGKILL to QEMU (pid ${pid})."
+        kill -KILL "$pid" 2>/dev/null || true
+        for _ in $(seq 1 10); do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 1
+        done
+      fi
+      if kill -0 "$pid" 2>/dev/null; then
+        say "QEMU pid ${pid} survived SIGKILL; leaving it and keeping the PID file."
+        return 1
+      fi
+      rm -f "$PIDFILE" "$QMP_SOCK"
+      say "VM stopped."
+    }
 
 status_vm() {
   if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
@@ -655,10 +696,13 @@ discard_overlay() {
   say "Deleted disposable overlay: $dest"
 }
 
-destroy_vm() {
-  local mode="${1:-}"
-  stop_vm || true
-  rm -f -- "$OVERLAY" "$WORK_DISK" "$SEED_ISO" "$PIDFILE"
+    destroy_vm() {
+      local mode="${1:-}"
+      stop_vm || true
+      if [[ -n "$(vm_pids)" ]]; then
+        die "Refusing to delete disks while QEMU is still running (pid $(vm_pids | tr '\n' ' '))."
+      fi
+      rm -f -- "$OVERLAY" "$WORK_DISK" "$SEED_ISO" "$PIDFILE"
   say "Removed overlay, work disk, and seed for $VM_NAME"
   if [[ "$mode" == "--purge" ]]; then
     rm -rf -- "$ROOT"
