@@ -305,12 +305,7 @@ packages:
   - rsync
   - ripgrep
   - htop
-disk_setup:
-  /dev/vdb:
-    table_type: gpt
-    layout: true
-    overwrite: false
-bootcmd:
+    bootcmd:
   - |
     set -e
     if [ ! -b /dev/vdb1 ]; then
