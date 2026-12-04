@@ -16,6 +16,9 @@
 #   ./ubuntu-tcg-devbox.sh snapshot [name]
 #   ./ubuntu-tcg-devbox.sh new-overlay [name]
 #   ./ubuntu-tcg-devbox.sh discard-overlay [name]
+#   ./ubuntu-tcg-devbox.sh ssh [command...]
+#   ./ubuntu-tcg-devbox.sh logs [console|evidence]
+#   ./ubuntu-tcg-devbox.sh destroy [--purge]
 #
 # Defaults:
 #   2 vCPU, 3072 MiB RAM, 24 GiB system disk, 16 GiB /work disk.
@@ -304,7 +307,7 @@ packages:
   - htop
 disk_setup:
   /dev/vdb:
-    table: gpt
+    table_type: gpt
     layout: true
     overwrite: false
 fs_setup:
@@ -653,6 +656,31 @@ discard_overlay() {
   say "Deleted disposable overlay: $dest"
 }
 
+destroy_vm() {
+  local mode="${1:-}"
+  stop_vm || true
+  rm -f -- "$OVERLAY" "$WORK_DISK" "$SEED_ISO" "$PIDFILE"
+  say "Removed overlay, work disk, and seed for $VM_NAME"
+  if [[ "$mode" == "--purge" ]]; then
+    rm -rf -- "$ROOT"
+    say "Purged all dev box state under $ROOT"
+  fi
+}
+
+ssh_vm() {
+  exec ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null \
+    -p "$SSH_PORT" -i "$SSH_KEY" "$GUEST_USER@127.0.0.1" "$@"
+}
+
+logs_vm() {
+  local target="${1:-console}"
+  case "$target" in
+    console) tail -n 200 "$SERIAL_LOG" ;;
+    evidence) cat "$EVIDENCE" ;;
+    *) die "Unknown log target: $target (expected console or evidence)" ;;
+  esac
+}
+
 UEFI_MODE=0
 if [[ "${1:-}" == "--uefi" ]]; then
   UEFI_MODE=1
@@ -670,9 +698,12 @@ case "${1:-}" in
   snapshot) snapshot_vm "${2:-toolchain-ready}" ;;
   new-overlay) new_overlay "${2:-}" ;;
   discard-overlay) discard_overlay "${2:-}" ;;
+  destroy) destroy_vm "${2:-}" ;;
+  ssh) ssh_vm "${@:2}" ;;
+  logs) logs_vm "${2:-console}" ;;
   *)
     cat <<EOF
-Usage: $0 [--uefi] {deps|preflight|prepare|start [--wait]|verify|stop|status|snapshot [name]|new-overlay [name]|discard-overlay name}
+Usage: $0 [--uefi] {deps|preflight|prepare|start [--wait]|verify|stop|status|ssh [cmd...]|logs [console|evidence]|snapshot [name]|new-overlay [name]|discard-overlay name|destroy [--purge]}
 
 Configuration:
   VM_ROOT=$ROOT
