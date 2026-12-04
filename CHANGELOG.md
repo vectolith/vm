@@ -30,5 +30,11 @@ everything below is under Unreleased.
   logged a schema validation error on every boot.
 - `/work` was owned by root after cloud-init ran; ownership is now set to the
   guest user.
+- The work disk was partitioned and formatted on every boot. It is now
+  partitioned and formatted only when unformatted, and the fstab entry is
+  written once, so guest data survives reboots.
+- `stop` gave up after 30 seconds and left QEMU running, and `destroy` then
+  deleted disks under a live process; stop now escalates to SIGKILL and destroy
+  refuses to run while a guest is alive.
 - `verify` reported a false negative when ssh printed its startup output.
 - 18 clippy warnings, and the whole workspace is now rustfmt clean.
