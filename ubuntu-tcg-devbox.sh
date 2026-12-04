@@ -307,12 +307,11 @@ packages:
   - htop
 bootcmd:
   - |
-    set -e
+    set -Eeuo pipefail
     if [ ! -b /dev/vdb ]; then
       exit 0
     fi
-    # Partition only when there is no partition table and no whole-disk
-    # filesystem. Never re-mkfs a disk that already carries data.
+    # Never partition or format a disk that already contains a filesystem.
     if [ ! -b /dev/vdb1 ]; then
       if blkid -o value -s TYPE /dev/vdb >/dev/null 2>&1; then
         exit 0
@@ -320,17 +319,52 @@ bootcmd:
       printf 'label: gpt\ntype=linux\n' | sfdisk -q /dev/vdb
       partprobe /dev/vdb || true
       udevadm settle || true
+      for _ in $(seq 1 20); do
+        [ -b /dev/vdb1 ] && break
+        sleep 0.25
+      done
     fi
     if [ -b /dev/vdb1 ] && ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
-      mkfs.ext4 -L work -F /dev/vdb1
+      mkfs.ext4 -L work /dev/vdb1
     fi
 runcmd:
   - [ mkdir, -p, /work ]
-  - [ sh, -c, "mountpoint -q /work || mount /dev/vdb1 /work" ]
+  - [ sh, -c, "/usr/local/sbin/ensure-work-mount" ]
   - [ mkdir, -p, /work/logs ]
   - [ chown, -R, ${GUEST_USER}:${GUEST_USER}, /work ]
-  - [ sh, -c, "grep -q ' /work ' /etc/fstab || echo '/dev/vdb1 /work ext4 defaults,nofail 0 2' >> /etc/fstab" ]
 write_files:
+  - path: /usr/local/sbin/ensure-work-mount
+    owner: root:root
+    permissions: '0755'
+    content: |
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      device="$(findfs LABEL=work 2>/dev/null || true)"
+      if [[ -z "$device" || ! -b "$device" ]]; then
+        echo "ERROR: filesystem with LABEL=work was not found" >&2
+        exit 1
+      fi
+      fstype="$(blkid -o value -s TYPE "$device")"
+      if [[ "$fstype" != "ext4" ]]; then
+        echo "ERROR: LABEL=work must be ext4; found $fstype" >&2
+        exit 1
+      fi
+      uuid="$(blkid -o value -s UUID "$device")"
+      [[ -n "$uuid" ]] || { echo "ERROR: work filesystem has no UUID" >&2; exit 1; }
+      mkdir -p /work
+      if mountpoint -q /work; then
+        mounted="$(findmnt -nro UUID --target /work)"
+        [[ "$mounted" == "$uuid" ]] || {
+          echo "ERROR: /work is mounted from an unexpected filesystem ($mounted)" >&2
+          exit 1
+        }
+      else
+        mount "UUID=$uuid" /work
+      fi
+      if ! grep -Eq "^[[:space:]]*UUID=$uuid[[:space:]]+/work[[:space:]]+ext4([[:space:]]|$)" /etc/fstab; then
+        sed -i '\|[[:space:]]/work[[:space:]]|d' /etc/fstab
+        printf 'UUID=%s /work ext4 defaults,nofail 0 2\n' "$uuid" >> /etc/fstab
+      fi
   - path: /usr/local/bin/vm-task
     owner: root:root
     permissions: '0755'
@@ -555,7 +589,7 @@ verify_vm() {
   local -a checks=(
     "uname -r"
     "systemctl is-active ssh"
-    "findmnt /work"
+    "bash -c 'set -euo pipefail; device=\$(findfs LABEL=work); expected=\$(readlink -f \"\$device\"); actual=\$(findmnt -nro SOURCE --target /work); actual=\$(readlink -f \"\$actual\"); fstype=\$(findmnt -nro FSTYPE --target /work); [[ \"\$expected\" == \"\$actual\" && \"\$fstype\" == ext4 ]]'"
     "python3 --version"
     "git --version"
     "tmux -V"
