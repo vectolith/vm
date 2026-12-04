@@ -438,7 +438,7 @@ build_seed_drive_args() {
 }
 
 wait_for_ssh() {
-  local timeout_seconds="${SSH_WAIT_TIMEOUT:-300}"
+  local timeout_seconds="${SSH_WAIT_TIMEOUT:-600}"
   local started="$SECONDS" elapsed
 
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || die "SSH_WAIT_TIMEOUT must be a non-negative integer."
@@ -448,8 +448,12 @@ wait_for_ssh() {
     # A TCP accept alone is not readiness: QEMU's user-mode port forward
     # accepts the connection before the guest has started sshd. Only a real
     # SSH identification banner proves the guest is listening.
-    if timeout 3 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null || exit 1
-      IFS= read -r -t 2 -N 4 banner <&3 || exit 1
+    # Measured on TCG: ssh.socket accepts the forwarded port within seconds
+    # of boot, but sshd@.service can take well over 2s to spawn and emit its
+    # banner, so a short read timeout reports a false negative. Allow a generous
+    # window per attempt instead.
+    if timeout 25 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null || exit 1
+      IFS= read -r -t 20 -N 4 banner <&3 || exit 1
       [[ "$banner" == SSH- ]]' _ "$SSH_PORT" 2>/dev/null; then
       say "SSH banner received after ${elapsed}s."
       return 0
