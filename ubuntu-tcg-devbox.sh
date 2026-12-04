@@ -308,18 +308,28 @@ packages:
 bootcmd:
   - |
     set -e
-    if [ ! -b /dev/vdb1 ]; then
+    if [ ! -b /dev/vdb ]; then
       exit 0
     fi
-    if ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
+    # Partition only when there is no partition table and no whole-disk
+    # filesystem. Never re-mkfs a disk that already carries data.
+    if [ ! -b /dev/vdb1 ]; then
+      if blkid -o value -s TYPE /dev/vdb >/dev/null 2>&1; then
+        exit 0
+      fi
+      printf 'label: gpt\ntype=linux\n' | sfdisk -q /dev/vdb
+      partprobe /dev/vdb || true
+      udevadm settle || true
+    fi
+    if [ -b /dev/vdb1 ] && ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
       mkfs.ext4 -L work -F /dev/vdb1
     fi
-mounts:
-  - [ /dev/vdb1, /work, ext4, "defaults,nofail", "0", "2" ]
 runcmd:
-  - [ mkdir, -p, /work/logs ]
+  - [ mkdir, -p, /work ]
   - [ sh, -c, "mountpoint -q /work || mount /dev/vdb1 /work" ]
+  - [ mkdir, -p, /work/logs ]
   - [ chown, -R, ${GUEST_USER}:${GUEST_USER}, /work ]
+  - [ sh, -c, "grep -q ' /work ' /etc/fstab || echo '/dev/vdb1 /work ext4 defaults,nofail 0 2' >> /etc/fstab" ]
 write_files:
   - path: /usr/local/bin/vm-task
     owner: root:root
@@ -450,22 +460,19 @@ wait_for_ssh() {
   local started="$SECONDS" elapsed
 
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || die "SSH_WAIT_TIMEOUT must be a non-negative integer."
-  while :; do
-    elapsed=$(( SECONDS - started ))
-    say "SSH readiness attempt: elapsed ${elapsed}s"
-    # A TCP accept alone is not readiness: QEMU's user-mode port forward
-    # accepts the connection before the guest has started sshd. Only a real
-    # SSH identification banner proves the guest is listening.
-    # Measured on TCG: ssh.socket accepts the forwarded port within seconds
-    # of boot, but sshd@.service can take well over 2s to spawn and emit its
-    # banner, so a short read timeout reports a false negative. Allow a generous
-    # window per attempt instead.
-    if timeout 25 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null || exit 1
-      IFS= read -r -t 20 -N 4 banner <&3 || exit 1
-      [[ "$banner" == SSH- ]]' _ "$SSH_PORT" 2>/dev/null; then
-      say "SSH banner received after ${elapsed}s."
-      return 0
-    fi
+      while :; do
+        elapsed=$(( SECONDS - started ))
+        say "SSH readiness attempt: elapsed ${elapsed}s"
+        # Neither a TCP accept nor a banner is enough. QEMU's user-mode port
+        # forward accepts the connection before the guest listens, and cloud-init
+        # reinstalls openssh-server mid-boot, so sshd can emit a banner and then
+        # restart. Readiness means an authenticated command actually ran.
+        if timeout 40 ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -p "$SSH_PORT" -i "$SSH_KEY" "$GUEST_USER@127.0.0.1" true >/dev/null 2>&1; then
+          say "SSH login succeeded after ${elapsed}s."
+          return 0
+        fi
     elapsed=$(( SECONDS - started ))
     if (( elapsed >= timeout_seconds )); then
       say "SSH readiness timed out after ${elapsed}s. Last 40 lines of $SERIAL_LOG:"
@@ -560,7 +567,7 @@ verify_vm() {
         # LogLevel=ERROR keeps ssh's host-key warning out of the captured output.
         # The ssh exit status already carries the remote command's status, so no
         # string matching on output is needed (it broke on socket-activated ssh).
-        output="$(ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" "$target" "$command" 2>&1)"
+            output="$(ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" -i "$SSH_KEY" "$target" "$command" 2>&1)"
         rc=$?
         set -e
     if (( rc == 0 )); then
