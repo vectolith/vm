@@ -201,13 +201,13 @@ impl Runtime {
                     std::io::Error::from_raw_os_error(errno)
                 )
             }
-            _ => anyhow::Error::new(error).with_context(|| {
-                format!(
-                    "failed to execute QEMU binary {:?} (spawn errno {}); the daemon and any delegated cgroup determine whether exec is permitted",
-                    self.qemu_binary,
-                    error.raw_os_error().unwrap_or(0)
-                )
-            }),
+            _ => {
+                let errno = error.raw_os_error().unwrap_or(0);
+                anyhow::Error::new(error).context(format!(
+                    "failed to execute QEMU binary {:?} (spawn errno {errno})",
+                    self.qemu_binary
+                ))
+            }
         })?;
 
         if !status.success() {
