@@ -17,7 +17,7 @@ use vm_core::{
 };
 use vm_runtime::{
     Runtime,
-    cgroup::{CgroupLimits, InstanceCgroup, place_daemon_in_subtree, validate_delegated_root},
+    cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
 };
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
@@ -116,8 +116,8 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
         })?;
     let cgroup_root = validate_delegated_root(&cgroup_root)
         .context("validating delegated cgroup v2 resource controllers")?;
-    let daemon_cgroup = place_daemon_in_subtree(&cgroup_root)
-        .context("placing the daemon inside the delegated cgroup v2 subtree")?;
+    let daemon_cgroup = require_leaf_placement(&cgroup_root)
+        .context("checking the daemon sits inside a leaf of the delegated cgroup v2 subtree")?;
     println!("VECTOLITH VM daemon cgroup: {}", daemon_cgroup.display());
 
     for binary in ["qemu-system-x86_64", "qemu-img"] {

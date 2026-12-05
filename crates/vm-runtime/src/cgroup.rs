@@ -108,23 +108,49 @@ pub fn validate_delegated_root(root: &Path) -> Result<PathBuf> {
 /// alongside the instance cgroups it creates.
 pub const DAEMON_CGROUP_NAME: &str = "vmd";
 
-/// Move the calling process into the daemon leaf cgroup below the root.
+/// Verify that the daemon runs inside the delegated subtree, one level below
+/// its root.
 ///
-/// Writing our own PID into a leaf child satisfies the no-internal-processes
-/// rule, and fails loudly here - instead of at QEMU spawn time - when the
-/// delegated subtree is not writable by this user.
-pub fn place_daemon_in_subtree(root: &Path) -> Result<PathBuf> {
-    let directory = root.join(DAEMON_CGROUP_NAME);
-    fs::create_dir_all(&directory)
-        .with_context(|| format!("creating daemon cgroup {}", directory.display()))?;
-    let pid = std::process::id();
-    fs::write(directory.join("cgroup.procs"), format!("{pid}\n")).with_context(|| {
-        format!(
-            "moving the daemon into {}: cgroup v2 forbids processes in a cgroup whose controllers are enabled for its children, and the daemon must be able to migrate QEMU into instance cgroups",
-            directory.display()
-        )
-    })?;
-    Ok(directory)
+/// cgroup v2 needs two things from the daemon before QEMU can be limited: it
+/// may not sit in the delegated root itself (that cgroup enables controllers
+/// for its children, so it cannot hold processes), and it needs write access
+/// to its own cgroup, which is the source of every instance migration. Both
+/// hold only when the service is started in a leaf below the root, the way a
+/// systemd slice with delegation does it. Checked at startup so a
+/// misconfigured deployment fails immediately instead of at QEMU spawn time.
+pub fn require_leaf_placement(root: &Path) -> Result<PathBuf> {
+    let canonical = root
+        .canonicalize()
+        .context("canonicalizing delegated cgroup v2 root")?;
+    let root_suffix = canonical
+        .strip_prefix("/sys/fs/cgroup")
+        .map(|path| path.to_string_lossy().trim_matches('/').to_string())
+        .unwrap_or_default();
+    let membership = fs::read_to_string("/proc/self/cgroup")
+        .context("reading the daemon cgroup membership from /proc/self/cgroup")?;
+    let current = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(|path| path.trim().to_string())
+        .ok_or_else(|| anyhow::anyhow!("no cgroup v2 membership entry in /proc/self/cgroup"))?;
+    if root_suffix.is_empty() {
+        bail!(
+            "delegated cgroup root {} is the cgroup v2 mount itself; point VECTOLITH_VM_CGROUP_ROOT at a delegated child",
+            canonical.display()
+        );
+    }
+    let current = current.trim_matches('/').to_string();
+    let inside = current
+        .strip_prefix(&root_suffix)
+        .is_some_and(|rest| rest.starts_with('/'));
+    if !inside {
+        bail!(
+            "the daemon runs in cgroup /{} but the delegated subtree is /{}, so it cannot migrate QEMU into instance cgroups; start it inside a leaf of the subtree",
+            current,
+            root_suffix
+        );
+    }
+    Ok(canonical)
 }
 
 impl InstanceCgroup {
