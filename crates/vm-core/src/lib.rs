@@ -2,7 +2,7 @@ pub mod tenancy;
 pub use tenancy::{
     Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec,
     InstanceState, ManagedImage, OperationId, ResourceProfile, TenancyError, Tenant, TenantId,
-    WorkloadId, WorkloadIdentity, WorkloadKind,
+    VolumeId, VolumeRecord, VolumeState, WorkloadId, WorkloadIdentity, WorkloadKind,
 };
 
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,11 @@ pub struct CloudInitConfig {
     pub user: Option<String>,
     #[serde(default)]
     pub ssh_authorized_keys: Vec<String>,
+    /// Stable cloud-init instance identity. Set for volume-backed guests so a
+    /// re-provisioned guest is recognised as the same machine and does not
+    /// reset first-boot state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 impl CloudInitConfig {

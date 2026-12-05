@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,15 +12,16 @@ use std::{
     path::PathBuf, sync::Arc,
 };
 use tokio::net::TcpListener;
-use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId};
+use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId, TenantId};
 use vm_runtime::startup::reconcile_before_ready;
 use vm_state::{Registry, TenancyStore, TenancyStoreError};
-use vm_storage::ManagedDiskRoot;
+use vm_storage::{ManagedDiskRoot, ManagedVolumeRoot};
 
 #[derive(Clone)]
 struct ServiceState {
     readiness: Arc<Readiness>,
     tenancy: Arc<TenancyStore>,
+    volumes: Arc<ManagedVolumeRoot>,
 }
 
 struct Readiness {
@@ -142,6 +143,7 @@ async fn create_instance(
         .tenancy
         .get_tenant_by_external_subject(application_id, &request.external_subject)
         .map_err(api_error)?;
+    validate_volume_request(&state, application_id, tenant.id, &request.spec)?;
     let instance = state
         .tenancy
         .create_instance(
@@ -162,6 +164,223 @@ async fn create_instance(
             operation,
         }),
     ))
+}
+
+#[derive(Deserialize)]
+struct CreateVolumeRequest {
+    external_subject: String,
+    idempotency_key: String,
+    image_reference: String,
+    capacity_bytes: u64,
+}
+
+fn volume_error(status: StatusCode, error: &'static str) -> (StatusCode, Json<ErrorResponse>) {
+    (status, Json(ErrorResponse { error }))
+}
+
+/// Create the volume's qcow2 disk from its managed image, then mark it ready.
+/// Adoption is verified rather than trusted, so a partially created disk is
+/// either proven correct or left failed for operator review.
+async fn materialize_volume(
+    tenancy: &TenancyStore,
+    record: &vm_core::VolumeRecord,
+    image: &vm_core::ManagedImage,
+) -> anyhow::Result<()> {
+    tenancy.transition_volume(record.id, vm_core::VolumeState::Creating)?;
+    let disk = record.disk_path.clone();
+    let backing = image.backing_path.clone();
+    let capacity = record.capacity_bytes;
+    let created = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        if disk.exists() {
+            vm_storage::verify_qcow2_overlay(&disk, &backing, capacity)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        } else {
+            vm_storage::create_qcow2_overlay_with_capacity(&backing, &disk, capacity)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            vm_storage::verify_qcow2_overlay(&disk, &backing, capacity)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
+        Ok(())
+    })
+    .await?;
+    match created {
+        Ok(()) => {
+            tenancy.transition_volume(record.id, vm_core::VolumeState::Ready)?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = tenancy.transition_volume(record.id, vm_core::VolumeState::Failed);
+            Err(error)
+        }
+    }
+}
+
+async fn create_volume(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateVolumeRequest>,
+) -> Result<(StatusCode, Json<vm_core::VolumeRecord>), (StatusCode, Json<ErrorResponse>)> {
+    if !state.readiness.ready {
+        return Err(volume_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_not_ready",
+        ));
+    }
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    if request.external_subject.trim().is_empty()
+        || request.idempotency_key.trim().is_empty()
+        || request.image_reference.trim().is_empty()
+        || request.capacity_bytes == 0
+    {
+        return Err(volume_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_request",
+        ));
+    }
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &request.external_subject)
+        .map_err(api_error)?;
+    if let Some(existing) = state
+        .tenancy
+        .lookup_volume_by_idempotency(application_id, tenant.id, &request.idempotency_key)
+        .map_err(api_error)?
+    {
+        if existing.capacity_bytes != request.capacity_bytes
+            || existing.image_reference != request.image_reference
+        {
+            return Err(volume_error(StatusCode::CONFLICT, "idempotency_conflict"));
+        }
+        return Ok((StatusCode::OK, Json(existing)));
+    }
+    let image = state
+        .tenancy
+        .resolve_managed_image(&request.image_reference)
+        .map_err(api_error)?;
+    if !image.guest_os.eq_ignore_ascii_case("linux") {
+        return Err(volume_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_guest_os",
+        ));
+    }
+    let volume_id = vm_core::VolumeId::new();
+    let disk_path = state
+        .volumes
+        .disk_path(volume_id)
+        .map_err(|_| volume_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_unavailable"))?;
+    let record = state
+        .tenancy
+        .create_volume(
+            volume_id,
+            application_id,
+            tenant.id,
+            &request.idempotency_key,
+            &request.image_reference,
+            disk_path,
+            request.capacity_bytes,
+        )
+        .map_err(api_error)?;
+    if materialize_volume(&state.tenancy, &record, &image)
+        .await
+        .is_err()
+    {
+        return Err(volume_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "volume_creation_failed",
+        ));
+    }
+    let record = state.tenancy.get_volume(volume_id).map_err(api_error)?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn list_volumes(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path(external_subject): Path<String>,
+) -> Result<Json<Vec<vm_core::VolumeRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    Ok(Json(
+        state
+            .tenancy
+            .list_volumes(application_id, tenant.id)
+            .map_err(api_error)?,
+    ))
+}
+
+async fn delete_volume(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, volume_id)): Path<(String, String)>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(&volume_id)
+        .map(vm_core::VolumeId)
+        .map_err(|_| volume_error(StatusCode::NOT_FOUND, "volume_not_found"))?;
+    let volume = state.tenancy.get_volume(parsed).map_err(api_error)?;
+    if volume.application_id != application_id || volume.tenant_id != tenant.id {
+        return Err(volume_error(StatusCode::NOT_FOUND, "volume_not_found"));
+    }
+    let removed = match state.tenancy.delete_volume(parsed) {
+        Ok(record) => record,
+        Err(TenancyStoreError::VolumeInUse) => {
+            return Err(volume_error(StatusCode::CONFLICT, "volume_in_use"));
+        }
+        Err(error) => return Err(api_error(error)),
+    };
+    let disk = removed.disk_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_file(&disk);
+        if let Some(parent) = disk.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    })
+    .await
+    .map_err(|_| volume_error(StatusCode::INTERNAL_SERVER_ERROR, "volume_cleanup_failed"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A volume-backed instance must address a volume of its own tenant, with the
+/// same disk capacity and managed image, and that volume must be usable now.
+fn validate_volume_request(
+    state: &ServiceState,
+    application_id: ApplicationId,
+    tenant_id: TenantId,
+    spec: &vm_core::InstanceSpec,
+) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    let Some(volume_id) = spec.volume_id else {
+        return Ok(());
+    };
+    let volume = state.tenancy.get_volume(volume_id).map_err(api_error)?;
+    if volume.application_id != application_id || volume.tenant_id != tenant_id {
+        return Err(volume_error(StatusCode::NOT_FOUND, "volume_not_found"));
+    }
+    if volume.capacity_bytes != spec.resources.disk_capacity_bytes {
+        return Err(volume_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "volume_capacity_mismatch",
+        ));
+    }
+    if volume.image_reference != spec.image_reference {
+        return Err(volume_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "volume_image_mismatch",
+        ));
+    }
+    if !matches!(
+        volume.state,
+        vm_core::VolumeState::Ready | vm_core::VolumeState::Attached
+    ) {
+        return Err(volume_error(StatusCode::CONFLICT, "volume_not_ready"));
+    }
+    Ok(())
 }
 
 fn authenticate(
@@ -466,6 +685,7 @@ async fn main() -> anyhow::Result<()> {
 
     let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
+    let volume_root = ManagedVolumeRoot::open(data_dir.join("volumes"))?;
     let host_profile = match provisioner::preflight(&data_dir) {
         Ok(profile) => Some(profile),
         Err(error) => {
@@ -499,11 +719,18 @@ async fn main() -> anyhow::Result<()> {
             acceleration: acceleration.clone(),
         }),
         tenancy,
+        volumes: Arc::new(volume_root),
     };
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/v1/instances", post(create_instance))
+        .route("/v1/volumes", post(create_volume))
+        .route("/v1/tenants/{external_subject}/volumes", get(list_volumes))
+        .route(
+            "/v1/tenants/{external_subject}/volumes/{volume_id}",
+            delete(delete_volume),
+        )
         .route(
             "/v1/tenants/{external_subject}/instances",
             get(list_instances),

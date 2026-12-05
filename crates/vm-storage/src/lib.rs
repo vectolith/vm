@@ -1,5 +1,5 @@
 mod managed_root;
-pub use managed_root::ManagedDiskRoot;
+pub use managed_root::{ManagedDiskRoot, ManagedVolumeRoot};
 
 use serde::Deserialize;
 use std::{

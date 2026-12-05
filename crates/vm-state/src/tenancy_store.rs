@@ -10,10 +10,11 @@ use std::{
 use thiserror::Error;
 use vm_core::{
     Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec,
-    InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadId, WorkloadIdentity,
+    InstanceState, ManagedImage, OperationId, Tenant, TenantId, VolumeId, VolumeRecord,
+    VolumeState, WorkloadId, WorkloadIdentity,
 };
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -59,6 +60,10 @@ pub enum TenancyStoreError {
     ImageDigestMismatch,
     #[error("disk allocation already exists for this instance")]
     DiskAllocationExists,
+    #[error("workspace volume is attached to a live instance")]
+    VolumeInUse,
+    #[error("invalid workspace volume state transition")]
+    InvalidVolumeTransition,
     #[error("invalid disk allocation state transition")]
     InvalidDiskAllocationTransition,
     #[error("requested resources exceed remaining host capacity")]
@@ -1158,6 +1163,34 @@ impl TenancyStore {
             params![serde_json::to_string(&instance)?, instance_id.to_string()],
         )?;
         Ok(port)
+    }
+
+    /// Record the host SSH port a volume-backed instance is reachable on so the
+    /// instance view matches the volume's stable address.
+    pub fn bind_instance_ssh_port(
+        &self,
+        instance_id: InstanceId,
+        port: u16,
+    ) -> Result<(), TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn
+            .query_row(
+                "SELECT document FROM instances WHERE id = ?1",
+                [instance_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut instance: Instance =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        instance.ssh_host_port = Some(port);
+        conn.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&instance)?, instance_id.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn get_instance(
@@ -2789,6 +2822,28 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
         tx.commit()?;
     }
 
+    if version < 13 {
+        connection.execute_batch(
+                "CREATE TABLE workspace_volumes (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    application_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('reserved', 'creating', 'ready', 'attached', 'failed')),
+                    attached_instance TEXT,
+                    document TEXT NOT NULL,
+                    created_at_unix INTEGER NOT NULL DEFAULT 0,
+                    updated_at_unix INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(application_id, tenant_id, idempotency_key),
+                    UNIQUE(attached_instance),
+                    FOREIGN KEY(tenant_id, application_id) REFERENCES tenants(id, application_id)
+                 );
+                 CREATE INDEX workspace_volumes_tenant_idx ON workspace_volumes(application_id, tenant_id);
+                 CREATE UNIQUE INDEX workspace_volumes_disk_path_idx ON workspace_volumes(json_extract(document, '$.disk_path'));
+                 PRAGMA user_version = 13;",
+            )?;
+    }
+
     Ok(())
 }
 
@@ -2911,6 +2966,7 @@ mod tests {
             guest_os: "linux".into(),
             image_reference: "linux-stable".into(),
             ssh_authorized_keys: Vec::new(),
+            volume_id: None,
         }
     }
 
@@ -2946,6 +3002,7 @@ mod tests {
             guest_os: "linux".into(),
             image_reference: "linux:stable-x86_64".into(),
             ssh_authorized_keys: Vec::new(),
+            volume_id: None,
         };
         assert_eq!(
             store.resolve_image_for_instance(&request).unwrap(),
@@ -3845,5 +3902,604 @@ mod tests {
             .complete_lifecycle_claim(claim.operation.id, "worker-1", InstanceState::Deleted, None)
             .unwrap();
         assert_eq!(deleted.state, InstanceState::Deleted);
+    }
+}
+
+/// Durable workspace volumes.
+///
+/// A volume is a persisted qcow2 disk owned by one tenant that outlives the
+/// instances attached to it. Exactly one instance may hold it at a time;
+/// detaching keeps the disk so a replacement guest re-attaches the same data.
+impl TenancyStore {
+    /// Record a volume and its service-derived disk path. Idempotent on
+    /// (application, tenant, idempotency_key); an identical repeat returns the
+    /// existing record, a divergent one is rejected.
+    pub fn create_volume(
+        &self,
+        volume_id: VolumeId,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        idempotency_key: &str,
+        image_reference: &str,
+        disk_path: std::path::PathBuf,
+        capacity_bytes: u64,
+    ) -> Result<VolumeRecord, TenancyStoreError> {
+        if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
+            return Err(TenancyStoreError::Validation(
+                "volume idempotency key must be 1..=200 characters".into(),
+            ));
+        }
+        if !disk_path.is_absolute() || capacity_bytes == 0 {
+            return Err(TenancyStoreError::Validation(
+                "invalid volume disk path or capacity".into(),
+            ));
+        }
+        let image = self.resolve_managed_image(image_reference)?;
+        if capacity_bytes < image.virtual_size_bytes {
+            return Err(TenancyStoreError::Validation(
+                "volume capacity is smaller than the managed image".into(),
+            ));
+        }
+        self.ensure_tenant_enabled(application_id, tenant_id)?;
+        let now = now_unix();
+        let record = VolumeRecord {
+            id: volume_id,
+            application_id,
+            tenant_id,
+            idempotency_key: idempotency_key.to_owned(),
+            image_reference: image.reference.clone(),
+            capacity_bytes,
+            disk_path,
+            state: VolumeState::Reserved,
+            attached_instance: None,
+            ssh_host_port: None,
+            created_at_unix: now,
+            updated_at_unix: now,
+        };
+        record
+            .validate()
+            .map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes
+                 WHERE application_id = ?1 AND tenant_id = ?2 AND idempotency_key = ?3",
+                params![
+                    application_id.to_string(),
+                    tenant_id.to_string(),
+                    idempotency_key
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(document) = existing {
+            let existing: VolumeRecord = serde_json::from_str(&document)?;
+            if existing.capacity_bytes != record.capacity_bytes
+                || existing.image_reference != record.image_reference
+            {
+                return Err(TenancyStoreError::IdempotencyConflict);
+            }
+            return Ok(existing);
+        }
+        tx.execute(
+            "INSERT INTO workspace_volumes
+             (id, application_id, tenant_id, idempotency_key, status, attached_instance,
+              document, created_at_unix, updated_at_unix)
+             VALUES (?1, ?2, ?3, ?4, 'reserved', NULL, ?5, ?6, ?6)",
+            params![
+                record.id.to_string(),
+                application_id.to_string(),
+                tenant_id.to_string(),
+                idempotency_key,
+                serde_json::to_string(&record)?,
+                to_sql_u64(now)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn lookup_volume_by_idempotency(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        idempotency_key: &str,
+    ) -> Result<Option<VolumeRecord>, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn
+            .query_row(
+                "SELECT document FROM workspace_volumes
+                 WHERE application_id = ?1 AND tenant_id = ?2 AND idempotency_key = ?3",
+                params![
+                    application_id.to_string(),
+                    tenant_id.to_string(),
+                    idempotency_key
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match document {
+            Some(document) => Ok(Some(serde_json::from_str(&document)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn get_volume(&self, volume_id: VolumeId) -> Result<VolumeRecord, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(
+            &document.ok_or(TenancyStoreError::NotFound)?,
+        )?)
+    }
+
+    pub fn list_volumes(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+    ) -> Result<Vec<VolumeRecord>, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT document FROM workspace_volumes
+             WHERE application_id = ?1 AND tenant_id = ?2 ORDER BY created_at_unix",
+        )?;
+        let rows = statement.query_map(
+            params![application_id.to_string(), tenant_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut volumes = Vec::new();
+        for row in rows {
+            volumes.push(serde_json::from_str(&row?)?);
+        }
+        Ok(volumes)
+    }
+
+    /// Advance a volume's own state (reserved -> creating -> ready/failed).
+    pub fn transition_volume(
+        &self,
+        volume_id: VolumeId,
+        next: VolumeState,
+    ) -> Result<VolumeRecord, TenancyStoreError> {
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut volume: VolumeRecord =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        let allowed = matches!(
+            (volume.state, next),
+            (VolumeState::Reserved, VolumeState::Creating)
+                | (VolumeState::Creating, VolumeState::Ready)
+                | (VolumeState::Creating, VolumeState::Failed)
+                | (VolumeState::Reserved, VolumeState::Failed)
+        );
+        if !allowed && volume.state != next {
+            return Err(TenancyStoreError::InvalidVolumeTransition);
+        }
+        volume.state = next;
+        volume.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE workspace_volumes SET status = ?1, document = ?2, updated_at_unix = ?3
+             WHERE id = ?4",
+            params![
+                next.as_str(),
+                serde_json::to_string(&volume)?,
+                to_sql_u64(volume.updated_at_unix),
+                volume_id.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(volume)
+    }
+
+    /// Attach a volume to an instance. Exactly one live instance may hold it;
+    /// re-attaching to the same instance is idempotent.
+    pub fn attach_volume(
+        &self,
+        volume_id: VolumeId,
+        instance_id: InstanceId,
+    ) -> Result<VolumeRecord, TenancyStoreError> {
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let volume_document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut volume: VolumeRecord =
+            serde_json::from_str(&volume_document.ok_or(TenancyStoreError::NotFound)?)?;
+        let instance_document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM instances WHERE id = ?1",
+                [instance_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let instance: Instance =
+            serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
+        if instance.ownership.application_id != volume.application_id
+            || instance.ownership.tenant_id != volume.tenant_id
+        {
+            return Err(TenancyStoreError::TenantScopeMismatch);
+        }
+        if instance.spec.volume_id != Some(volume_id) {
+            return Err(TenancyStoreError::Validation(
+                "instance was not created for this workspace volume".into(),
+            ));
+        }
+        match volume.attached_instance {
+            Some(holder) if holder == instance_id && volume.state == VolumeState::Attached => {
+                return Ok(volume);
+            }
+            Some(_) => return Err(TenancyStoreError::VolumeInUse),
+            None => {}
+        }
+        if !matches!(volume.state, VolumeState::Ready | VolumeState::Reserved) {
+            return Err(TenancyStoreError::InvalidVolumeTransition);
+        }
+        volume.attached_instance = Some(instance_id);
+        volume.state = VolumeState::Attached;
+        volume.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE workspace_volumes
+             SET status = 'attached', attached_instance = ?1, document = ?2, updated_at_unix = ?3
+             WHERE id = ?4",
+            params![
+                instance_id.to_string(),
+                serde_json::to_string(&volume)?,
+                to_sql_u64(volume.updated_at_unix),
+                volume_id.to_string()
+            ],
+        )
+        .map_err(|error| {
+            if matches!(error, rusqlite::Error::SqliteFailure(ref e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation)
+            {
+                TenancyStoreError::VolumeInUse
+            } else {
+                TenancyStoreError::Database(error)
+            }
+        })?;
+        tx.commit()?;
+        Ok(volume)
+    }
+
+    /// Detach a volume from an instance, keeping its disk intact.
+    pub fn detach_volume(
+        &self,
+        volume_id: VolumeId,
+        instance_id: InstanceId,
+    ) -> Result<VolumeRecord, TenancyStoreError> {
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut volume: VolumeRecord =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        match volume.attached_instance {
+            Some(holder) if holder != instance_id => return Err(TenancyStoreError::VolumeInUse),
+            Some(_) => {}
+            None => {
+                return Ok(volume);
+            }
+        }
+        volume.attached_instance = None;
+        volume.state = VolumeState::Ready;
+        volume.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE workspace_volumes
+             SET status = 'ready', attached_instance = NULL, document = ?1, updated_at_unix = ?2
+             WHERE id = ?3",
+            params![
+                serde_json::to_string(&volume)?,
+                to_sql_u64(volume.updated_at_unix),
+                volume_id.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(volume)
+    }
+
+    /// Delete a volume record. Refuses while any instance still holds it.
+    pub fn delete_volume(&self, volume_id: VolumeId) -> Result<VolumeRecord, TenancyStoreError> {
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let volume: VolumeRecord =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        if volume.attached_instance.is_some() {
+            return Err(TenancyStoreError::VolumeInUse);
+        }
+        tx.execute(
+            "DELETE FROM workspace_volumes WHERE id = ?1",
+            [volume_id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(volume)
+    }
+
+    /// Reserve one stable host SSH port for a volume and return it. The port is
+    /// persisted on the volume so every guest that attaches is reachable at the
+    /// same address.
+    pub fn allocate_volume_ssh_port(&self, volume_id: VolumeId) -> Result<u16, TenancyStoreError> {
+        const PORT_BASE: u16 = 2300;
+        const PORT_COUNT: u16 = 100;
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM workspace_volumes WHERE id = ?1",
+                [volume_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut volume: VolumeRecord =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::NotFound)?)?;
+        if let Some(port) = volume.ssh_host_port {
+            return Ok(port);
+        }
+        let mut used = std::collections::BTreeSet::new();
+        {
+            let mut statement =
+                tx.prepare("SELECT document FROM workspace_volumes WHERE id != ?1")?;
+            let rows =
+                statement.query_map([volume_id.to_string()], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                let other: VolumeRecord = serde_json::from_str(&row?)?;
+                if let Some(port) = other.ssh_host_port {
+                    used.insert(port);
+                }
+            }
+        }
+        {
+            let mut statement = tx.prepare("SELECT document FROM instances")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                let instance: Instance = serde_json::from_str(&row?)?;
+                if instance.state == InstanceState::Deleted {
+                    continue;
+                }
+                if let Some(port) = instance.ssh_host_port {
+                    used.insert(port);
+                }
+            }
+        }
+        let port = (PORT_BASE..PORT_BASE + PORT_COUNT)
+            .find(|port| !used.contains(port))
+            .ok_or_else(|| {
+                TenancyStoreError::Validation("no free SSH port in the private range".to_owned())
+            })?;
+        volume.ssh_host_port = Some(port);
+        volume.updated_at_unix = now_unix();
+        tx.execute(
+            "UPDATE workspace_volumes SET document = ?1, updated_at_unix = ?2 WHERE id = ?3",
+            params![
+                serde_json::to_string(&volume)?,
+                to_sql_u64(volume.updated_at_unix),
+                volume_id.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(port)
+    }
+}
+
+#[cfg(test)]
+mod volume_store_tests {
+    use super::*;
+    use vm_core::ResourceProfile;
+
+    fn setup() -> (TenancyStore, Application, Tenant) {
+        let store = TenancyStore::open_in_memory().unwrap();
+        let app = Application {
+            id: ApplicationId::new(),
+            name: "volumes".into(),
+            external_key: "volumes-key".into(),
+            enabled: true,
+        };
+        store.register_application(app.clone()).unwrap();
+        let tenant = Tenant {
+            id: TenantId::new(),
+            application_id: app.id,
+            external_subject: "account-volumes".into(),
+            enabled: true,
+        };
+        store.register_tenant(tenant.clone()).unwrap();
+        let backing =
+            std::env::temp_dir().join(format!("vol-image-{}.qcow2", uuid::Uuid::new_v4()));
+        std::fs::write(&backing, b"volume test image").unwrap();
+        let digest = sha256_file(&backing).unwrap();
+        store
+            .register_managed_image(ManagedImage {
+                reference: "linux:volume-test".into(),
+                guest_os: "linux".into(),
+                format: "qcow2".into(),
+                sha256: digest,
+                backing_path: backing,
+                virtual_size_bytes: 1024 * 1024,
+                enabled: true,
+            })
+            .unwrap();
+        (store, app, tenant)
+    }
+
+    fn volume_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("vol-{}.qcow2", uuid::Uuid::new_v4()))
+    }
+
+    fn spec(volume_id: Option<VolumeId>) -> InstanceSpec {
+        InstanceSpec {
+            profile: "workspace".into(),
+            resources: ResourceProfile {
+                vcpus: 1,
+                memory_mib: 1024,
+                disk_capacity_bytes: 8 * 1024 * 1024,
+            },
+            guest_os: "linux".into(),
+            image_reference: "linux:volume-test".into(),
+            ssh_authorized_keys: Vec::new(),
+            volume_id,
+        }
+    }
+
+    #[test]
+    fn volume_create_is_idempotent_and_conflicts_on_divergence() {
+        let (store, app, tenant) = setup();
+        let path = volume_path();
+        let first = store
+            .create_volume(
+                VolumeId::new(),
+                app.id,
+                tenant.id,
+                "key-1",
+                "linux:volume-test",
+                path.clone(),
+                8 * 1024 * 1024,
+            )
+            .unwrap();
+        let second = store
+            .create_volume(
+                VolumeId::new(),
+                app.id,
+                tenant.id,
+                "key-1",
+                "linux:volume-test",
+                path.clone(),
+                8 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.state, VolumeState::Reserved);
+        assert!(matches!(
+            store.create_volume(
+                VolumeId::new(),
+                app.id,
+                tenant.id,
+                "key-1",
+                "linux:volume-test",
+                path,
+                9 * 1024 * 1024
+            ),
+            Err(TenancyStoreError::IdempotencyConflict)
+        ));
+    }
+
+    #[test]
+    fn volume_survives_instance_delete_by_detaching() {
+        let (store, app, tenant) = setup();
+        let volume = store
+            .create_volume(
+                VolumeId::new(),
+                app.id,
+                tenant.id,
+                "key-2",
+                "linux:volume-test",
+                volume_path(),
+                8 * 1024 * 1024,
+            )
+            .unwrap();
+        store
+            .transition_volume(volume.id, VolumeState::Creating)
+            .unwrap();
+        store
+            .transition_volume(volume.id, VolumeState::Ready)
+            .unwrap();
+        let instance = store
+            .create_instance(app.id, tenant.id, "instance-key", spec(Some(volume.id)))
+            .unwrap();
+        let attached = store.attach_volume(volume.id, instance.id).unwrap();
+        assert_eq!(attached.state, VolumeState::Attached);
+        assert_eq!(attached.attached_instance, Some(instance.id));
+        // A second guest cannot take a held volume.
+        let other = store
+            .create_instance(app.id, tenant.id, "instance-key-2", spec(Some(volume.id)))
+            .unwrap();
+        assert!(matches!(
+            store.attach_volume(volume.id, other.id),
+            Err(TenancyStoreError::VolumeInUse)
+        ));
+        assert!(matches!(
+            store.delete_volume(volume.id),
+            Err(TenancyStoreError::VolumeInUse)
+        ));
+        // Deleting the first guest releases the disk but keeps the volume.
+        let detached = store.detach_volume(volume.id, instance.id).unwrap();
+        assert_eq!(detached.state, VolumeState::Ready);
+        assert_eq!(detached.attached_instance, None);
+        // The replacement guest attaches the very same volume.
+        let reattached = store.attach_volume(volume.id, other.id).unwrap();
+        assert_eq!(reattached.attached_instance, Some(other.id));
+        assert_eq!(reattached.disk_path, volume.disk_path);
+    }
+
+    #[test]
+    fn volume_ssh_port_is_stable_across_instances() {
+        let (store, app, tenant) = setup();
+        let volume = store
+            .create_volume(
+                VolumeId::new(),
+                app.id,
+                tenant.id,
+                "key-3",
+                "linux:volume-test",
+                volume_path(),
+                8 * 1024 * 1024,
+            )
+            .unwrap();
+        let first = store.allocate_volume_ssh_port(volume.id).unwrap();
+        let second = store.allocate_volume_ssh_port(volume.id).unwrap();
+        assert_eq!(first, second);
+        assert!(first >= 2300);
+        assert!(matches!(store.delete_volume(volume.id), Ok(_)));
     }
 }

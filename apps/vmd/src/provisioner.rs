@@ -23,7 +23,9 @@ use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
     TenancyStoreError, VmStatus,
 };
-use vm_storage::{ManagedDiskRoot, create_qcow2_overlay_with_capacity, verify_qcow2_overlay};
+use vm_storage::{
+    ManagedDiskRoot, ManagedVolumeRoot, create_qcow2_overlay_with_capacity, verify_qcow2_overlay,
+};
 
 const LEASE_SECONDS: u64 = 90;
 const WORKER_POLL: Duration = Duration::from_secs(2);
@@ -150,6 +152,13 @@ pub async fn run(
             return;
         }
     };
+    let volume_root = match ManagedVolumeRoot::open(data_dir.join("volumes")) {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("VECTOLITH VM provisioner rejected volume root: {error}");
+            return;
+        }
+    };
 
     loop {
         match tenancy.claim_next_operation(&worker_id, LEASE_SECONDS) {
@@ -164,6 +173,7 @@ pub async fn run(
                         &registry,
                         &runtime_root,
                         &disk_root,
+                        &volume_root,
                         &worker_id,
                         claim.operation.id,
                         claim.operation.application_id,
@@ -179,6 +189,7 @@ pub async fn run(
                         &tenancy,
                         &registry,
                         &disk_root,
+                        &volume_root,
                         &runtime_root,
                         &worker_id,
                         claim.operation.id,
@@ -386,6 +397,7 @@ async fn provision_with_heartbeat(
     tenancy: &TenancyStore,
     registry: &Registry,
     disk_root: &ManagedDiskRoot,
+    volume_root: &ManagedVolumeRoot,
     runtime_root: &std::path::Path,
     worker_id: &str,
     operation_id: vm_core::OperationId,
@@ -399,6 +411,7 @@ async fn provision_with_heartbeat(
         tenancy,
         registry,
         disk_root,
+        volume_root,
         runtime_root,
         worker_id,
         operation_id,
@@ -420,6 +433,68 @@ async fn provision_with_heartbeat(
     }
 }
 
+/// Resolve the guest root disk and the SSH host port that must front it.
+///
+/// Volume-backed instances boot the durable workspace volume instead of a
+/// disposable overlay, so their data, machine identity and host keys survive a
+/// guest replacement. The volume is attached to exactly one instance at a time
+/// and its SSH port is reserved once, which keeps the reconnect address stable
+/// across stop/start and re-provision.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_root_disk(
+    tenancy: &TenancyStore,
+    disk_root: &ManagedDiskRoot,
+    volume_root: &ManagedVolumeRoot,
+    operation_id: vm_core::OperationId,
+    worker_id: &str,
+    instance: &vm_core::Instance,
+    image: &vm_core::ManagedImage,
+    instance_id: vm_core::InstanceId,
+) -> anyhow::Result<(PathBuf, u16)> {
+    let Some(volume_id) = instance.spec.volume_id else {
+        let allocation = ensure_disk_allocation(
+            tenancy,
+            disk_root,
+            operation_id,
+            worker_id,
+            instance_id,
+            &image.backing_path,
+            &image.reference,
+            instance.spec.resources.disk_capacity_bytes,
+        )
+        .await?;
+        let port = tenancy.allocate_ssh_port(instance_id)?;
+        return Ok((allocation.overlay_path, port));
+    };
+    let volume = tenancy.get_volume(volume_id)?;
+    if volume.application_id != instance.ownership.application_id
+        || volume.tenant_id != instance.ownership.tenant_id
+    {
+        anyhow::bail!("workspace volume belongs to a different tenant");
+    }
+    if volume.capacity_bytes != instance.spec.resources.disk_capacity_bytes {
+        anyhow::bail!("instance disk capacity does not match its workspace volume");
+    }
+    if volume.image_reference != image.reference {
+        anyhow::bail!("workspace volume was created from a different managed image");
+    }
+    volume_root.validate_disk_path(volume_id, &volume.disk_path)?;
+    let disk = volume.disk_path.clone();
+    let metadata = std::fs::symlink_metadata(&disk)
+        .with_context(|| format!("workspace volume disk is missing at {}", disk.display()))?;
+    if !metadata.file_type().is_file() {
+        anyhow::bail!("workspace volume disk is not a regular file");
+    }
+    let backing = image.backing_path.clone();
+    let capacity = volume.capacity_bytes;
+    let verify_disk = disk.clone();
+    tokio::task::spawn_blocking(move || verify_qcow2_overlay(&verify_disk, &backing, capacity))
+        .await??;
+    let attached = tenancy.attach_volume(volume_id, instance_id)?;
+    let port = tenancy.allocate_volume_ssh_port(volume_id)?;
+    tenancy.bind_instance_ssh_port(instance_id, port)?;
+    Ok((attached.disk_path, port))
+}
 #[allow(clippy::too_many_arguments)]
 async fn ensure_disk_allocation(
     tenancy: &TenancyStore,
@@ -520,6 +595,7 @@ async fn provision_one(
     tenancy: &TenancyStore,
     registry: &Registry,
     disk_root: &ManagedDiskRoot,
+    volume_root: &ManagedVolumeRoot,
     runtime_root: &std::path::Path,
     worker_id: &str,
     operation_id: vm_core::OperationId,
@@ -551,15 +627,15 @@ async fn provision_one(
         instance.spec.resources.disk_capacity_bytes,
         capacity,
     )?;
-    let allocation = ensure_disk_allocation(
+    let (disk_path, ssh_host_port) = resolve_root_disk(
         tenancy,
         disk_root,
+        volume_root,
         operation_id,
         worker_id,
+        &instance,
+        &image,
         instance_id,
-        &image.backing_path,
-        &image.reference,
-        instance.spec.resources.disk_capacity_bytes,
     )
     .await?;
     if instance.state == InstanceState::Provisioning {
@@ -571,13 +647,7 @@ async fn provision_one(
         );
     }
 
-    let ssh_host_port = tenancy.allocate_ssh_port(instance_id)?;
-    let config = build_vm_config(
-        &instance,
-        acceleration,
-        allocation.overlay_path.clone(),
-        Some(ssh_host_port),
-    )?;
+    let config = build_vm_config(&instance, acceleration, disk_path, Some(ssh_host_port))?;
 
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
@@ -703,6 +773,10 @@ fn build_vm_config(
     disk: PathBuf,
     ssh_host_port: Option<u16>,
 ) -> anyhow::Result<VmConfig> {
+    // A volume-backed guest keeps a stable cloud-init instance identity so a
+    // replacement guest is treated as the same machine rather than a new
+    // first boot that would re-run provisioning.
+    let cloud_init_instance_id = instance.spec.volume_id.map(|id| id.to_string());
     let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
         .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
     let guest_os = match instance.spec.guest_os.to_ascii_lowercase().as_str() {
@@ -743,6 +817,7 @@ fn build_vm_config(
             hostname: Some(format!("vct-{}", instance.id)),
             user: Some("vectolith".into()),
             ssh_authorized_keys: instance.spec.ssh_authorized_keys.clone(),
+            instance_id: cloud_init_instance_id,
         },
     };
     config.validate_for_initial_backend()?;
@@ -754,6 +829,7 @@ struct LifecycleContext<'a> {
     registry: &'a Registry,
     runtime_root: &'a std::path::Path,
     disk_root: &'a ManagedDiskRoot,
+    volume_root: &'a ManagedVolumeRoot,
     worker_id: &'a str,
     operation_id: vm_core::OperationId,
     application_id: vm_core::ApplicationId,
@@ -780,6 +856,7 @@ async fn lifecycle_with_heartbeat(
     registry: &Registry,
     runtime_root: &std::path::Path,
     disk_root: &ManagedDiskRoot,
+    volume_root: &ManagedVolumeRoot,
     worker_id: &str,
     operation_id: vm_core::OperationId,
     application_id: vm_core::ApplicationId,
@@ -794,6 +871,7 @@ async fn lifecycle_with_heartbeat(
         registry,
         runtime_root,
         disk_root,
+        volume_root,
         worker_id,
         operation_id,
         application_id,
@@ -836,6 +914,7 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         capacity,
         acceleration,
         disk_root,
+        volume_root,
         ..
     } = context;
     tenancy.ensure_tenant_enabled(*application_id, *tenant_id)?;
@@ -843,16 +922,18 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     if instance.state != InstanceState::Stopped {
         anyhow::bail!("instance state {:?} cannot be started", instance.state);
     }
-    tenancy.resolve_image_for_instance(&instance.spec)?;
-    let allocation = tenancy.get_disk_allocation(*instance_id)?;
-    disk_root.validate_overlay_path(*instance_id, &allocation.overlay_path)?;
-    let overlay = allocation.overlay_path.clone();
-    let backing = allocation.backing_path.clone();
-    let allocation_capacity = allocation.capacity_bytes;
-    tokio::task::spawn_blocking(move || {
-        verify_qcow2_overlay(&overlay, &backing, allocation_capacity)
-    })
-    .await??;
+    let image = tenancy.resolve_image_for_instance(&instance.spec)?;
+    let (disk_path, ssh_host_port) = resolve_root_disk(
+        tenancy,
+        disk_root,
+        volume_root,
+        *operation_id,
+        worker_id,
+        &instance,
+        &image,
+        *instance_id,
+    )
+    .await?;
     tenancy.reserve_instance_capacity(
         *instance_id,
         instance.spec.resources.vcpus,
@@ -860,13 +941,7 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         instance.spec.resources.disk_capacity_bytes,
         *capacity,
     )?;
-    let ssh_host_port = tenancy.allocate_ssh_port(*instance_id)?;
-    let config = build_vm_config(
-        &instance,
-        acceleration,
-        allocation.overlay_path.clone(),
-        Some(ssh_host_port),
-    )?;
+    let config = build_vm_config(&instance, acceleration, disk_path, Some(ssh_host_port))?;
     let qmp_socket = context.qmp_socket();
     let pidfile = context.pidfile();
     tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Starting)?;
@@ -968,7 +1043,17 @@ async fn delete_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(Runtime::console_log_path(&pidfile));
     let _ = std::fs::remove_file(&pidfile);
     let _ = std::fs::remove_file(&qmp_socket);
-    if let Ok(allocation) = tenancy.get_disk_allocation(*instance_id) {
+    // A workspace volume is durable: deleting the instance releases the disk
+    // but keeps it so a replacement guest re-attaches the same data.
+    if let Some(volume_id) = instance.spec.volume_id {
+        match tenancy.detach_volume(volume_id, *instance_id) {
+            Ok(_) => {}
+            Err(TenancyStoreError::VolumeInUse) => {
+                anyhow::bail!("workspace volume is held by another instance")
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else if let Ok(allocation) = tenancy.get_disk_allocation(*instance_id) {
         disk_root.validate_overlay_path(*instance_id, &allocation.overlay_path)?;
         match std::fs::remove_file(&allocation.overlay_path) {
             Ok(()) => {}

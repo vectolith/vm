@@ -36,6 +36,7 @@ define_id!(TenantId);
 define_id!(InstanceId);
 define_id!(WorkloadId);
 define_id!(OperationId);
+define_id!(VolumeId);
 
 /// Identity of an integrating application registered with the VECTOLITH service.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,6 +81,12 @@ pub struct InstanceSpec {
     /// cloud-init seed. Empty means the guest boots without an account key.
     #[serde(default)]
     pub ssh_authorized_keys: Vec<String>,
+    /// Optional durable workspace volume this instance boots from. When set,
+    /// the guest root disk is the volume rather than a disposable instance
+    /// overlay, so stopping and re-provisioning the guest keeps its data,
+    /// machine identity and SSH host keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<VolumeId>,
 }
 
 /// A service-managed, immutable guest image available to instance provisioning.
@@ -202,6 +209,8 @@ pub enum WorkloadKind {
 pub enum TenancyError {
     #[error("application name cannot be empty")]
     EmptyApplicationName,
+    #[error("invalid workspace volume record")]
+    InvalidVolume,
     #[error("application external key cannot be empty")]
     EmptyApplicationKey,
     #[error("tenant external subject cannot be empty")]
@@ -329,6 +338,7 @@ mod tests {
             guest_os: "linux".into(),
             image_reference: "image:linux-stable".into(),
             ssh_authorized_keys: Vec::new(),
+            volume_id: None,
         }
     }
 
@@ -443,5 +453,78 @@ mod tests {
             provisioning_key: " ".into(),
         };
         assert_eq!(owner.validate(), Err(TenancyError::EmptyProvisioningKey));
+    }
+}
+
+/// Lifecycle of a durable workspace volume.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeState {
+    /// Recorded, disk not yet created.
+    Reserved,
+    /// Disk image is being created or adopted.
+    Creating,
+    /// Disk exists and no guest is attached.
+    Ready,
+    /// A guest instance holds the volume.
+    Attached,
+    /// Creation failed; requires operator review.
+    Failed,
+}
+
+impl VolumeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Creating => "creating",
+            Self::Ready => "ready",
+            Self::Attached => "attached",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// A durable workspace volume: a qcow2 disk that outlives the instances
+/// attached to it. One instance may hold it at a time; detaching keeps the
+/// data so a replacement guest re-attaches the same disk.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VolumeRecord {
+    pub id: VolumeId,
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    /// Idempotency key supplied by the integrating application.
+    pub idempotency_key: String,
+    pub image_reference: String,
+    pub capacity_bytes: u64,
+    /// Service-private disk path. Never accepted from a request body.
+    pub disk_path: std::path::PathBuf,
+    pub state: VolumeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_instance: Option<InstanceId>,
+    /// Host port forwarded to the guest SSH service. Reserved once so a
+    /// replacement guest is reachable at the same address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_port: Option<u16>,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+}
+
+impl VolumeRecord {
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        if self.capacity_bytes == 0
+            || !self.disk_path.is_absolute()
+            || self.idempotency_key.trim().is_empty()
+            || self.idempotency_key.len() > 200
+        {
+            return Err(TenancyError::InvalidVolume);
+        }
+        match (self.state, self.attached_instance) {
+            (VolumeState::Attached, Some(_)) => Ok(()),
+            (VolumeState::Attached, None) => Err(TenancyError::InvalidVolume),
+            (VolumeState::Ready | VolumeState::Reserved | VolumeState::Creating, Some(_)) => {
+                Err(TenancyError::InvalidVolume)
+            }
+            _ => Ok(()),
+        }
     }
 }

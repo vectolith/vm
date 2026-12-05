@@ -263,10 +263,13 @@ impl Runtime {
             .filter(|key| !key.is_empty())
             .map(|key| format!("      - {key}\n"))
             .collect::<String>();
-        let meta_data = format!(
-            "instance-id: {}\nlocal-hostname: {}\n",
-            config.vm.uuid, hostname
-        );
+        let instance_id = config
+            .cloud_init
+            .instance_id
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| config.vm.uuid.to_string());
+        let meta_data = format!("instance-id: {instance_id}\nlocal-hostname: {hostname}\n");
         let user_data = format!(
             "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\nusers:\n  - name: {user}\n    shell: /bin/sh\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ sh, -c, \"rc-update add sshd default 2>/dev/null || systemctl enable --now ssh 2>/dev/null || true\" ]\n  - [ sh, -c, \"rc-service sshd restart 2>/dev/null || true\" ]\n"
         );
