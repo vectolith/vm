@@ -145,6 +145,9 @@ impl Runtime {
             .arg("-daemonize")
             .arg("-pidfile")
             .arg(pidfile);
+        // The child records which errno stopped the cgroup migration so the
+        // failure is reported as what it is instead of a bare exec error.
+        let mut cgroup_errno = None;
         if let Some(cgroup) = cgroup {
             let control_path = std::ffi::CString::new(
                 cgroup
@@ -153,11 +156,22 @@ impl Runtime {
                     .as_os_str()
                     .as_encoded_bytes(),
             )?;
+            let cgroup_path = cgroup.path().to_path_buf();
+            let errno_slot = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+            let child_errno = std::sync::Arc::clone(&errno_slot);
             unsafe {
                 command.pre_exec(move || {
+                    let record = |error: &std::io::Error| {
+                        child_errno.store(
+                            error.raw_os_error().unwrap_or(0),
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    };
                     let fd = libc::open(control_path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
                     if fd < 0 {
-                        return Err(std::io::Error::last_os_error());
+                        let error = std::io::Error::last_os_error();
+                        record(&error);
+                        return Err(error);
                     }
                     let pid = libc::getpid().to_string();
                     let written = libc::write(fd, pid.as_ptr().cast(), pid.len());
@@ -168,13 +182,33 @@ impl Runtime {
                     };
                     libc::close(fd);
                     if let Some(error) = write_error {
+                        record(&error);
                         return Err(error);
                     }
                     Ok(())
                 });
             }
+            cgroup_errno = Some((errno_slot, cgroup_path));
         }
-        let status = command.status().context("failed to execute QEMU")?;
+        let status = command.status().map_err(|error| match &cgroup_errno {
+            Some((errno_slot, cgroup_path))
+                if errno_slot.load(std::sync::atomic::Ordering::SeqCst) != 0 =>
+            {
+                let errno = errno_slot.load(std::sync::atomic::Ordering::SeqCst);
+                anyhow::anyhow!(
+                    "failed to move QEMU into the instance cgroup {}: {}; cgroup v2 needs write access to the delegated subtree and the daemon itself must run inside that subtree",
+                    cgroup_path.display(),
+                    std::io::Error::from_raw_os_error(errno)
+                )
+            }
+            _ => anyhow::Error::new(error).with_context(|| {
+                format!(
+                    "failed to execute QEMU binary {:?} (spawn errno {}); the daemon and any delegated cgroup determine whether exec is permitted",
+                    self.qemu_binary,
+                    error.raw_os_error().unwrap_or(0)
+                )
+            }),
+        })?;
 
         if !status.success() {
             bail!("QEMU exited unsuccessfully");

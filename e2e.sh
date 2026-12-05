@@ -79,6 +79,26 @@ for controller in cpu memory pids; do
     || fail "cgroup controller not enabled in delegated subtree: $controller"
 done
 
+# cgroup v2 only lets a process migrate a task when it may write the source
+# cgroup too, and the runner's own cgroup belongs to root. Enter the
+# delegated subtree first so the daemon - and the QEMU it spawns - can be
+# moved into per-instance child cgroups as the unprivileged runner user.
+relative_root="${VECTOLITH_VM_CGROUP_ROOT#/sys/fs/cgroup}"
+relative_root="${relative_root#/}"
+if [ -n "$relative_root" ] && ! grep -qx "0::/${relative_root}" /proc/self/cgroup; then
+  echo $$ | sudo tee "$VECTOLITH_VM_CGROUP_ROOT/cgroup.procs" >/dev/null
+  grep -qx "0::/${relative_root}" /proc/self/cgroup \
+    || fail "the e2e shell could not enter the delegated cgroup subtree, so the daemon cannot migrate QEMU into instance cgroups"
+  echo "e2e shell entered cgroup: $(cat /proc/self/cgroup)"
+fi
+
+# Prove exec still works after entering the delegated subtree: a spawn that
+# fails here would surface later as a bare "failed to execute QEMU".
+step "verify qemu is executable inside the delegated subtree"
+qemu-system-x86_64 --version | head -n 1 \
+  || fail "qemu-system-x86_64 cannot be executed from inside the delegated cgroup subtree"
+echo "qemu path: $(command -v qemu-system-x86_64)"
+
 # -------------------------------------------------------------------- setup ---
 pkill -f 'vectolith-vmd' 2>/dev/null || true
 sleep 1
