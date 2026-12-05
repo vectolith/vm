@@ -83,14 +83,20 @@ done
 # cgroup too, and the runner's own cgroup belongs to root. Enter the
 # delegated subtree first so the daemon - and the QEMU it spawns - can be
 # moved into per-instance child cgroups as the unprivileged runner user.
-relative_root="${VECTOLITH_VM_CGROUP_ROOT#/sys/fs/cgroup}"
-relative_root="${relative_root#/}"
-if [ -n "$relative_root" ] && ! grep -qx "0::/${relative_root}" /proc/self/cgroup; then
-  echo $$ | sudo tee "$VECTOLITH_VM_CGROUP_ROOT/cgroup.procs" >/dev/null
-  grep -qx "0::/${relative_root}" /proc/self/cgroup \
+# A cgroup that enables controllers in its children cannot hold processes
+# itself (the "no internal process" rule), so the shell joins a leaf sibling
+# of the per-instance cgroups rather than the delegated root.
+SHELL_CGROUP="$VECTOLITH_VM_CGROUP_ROOT/e2e-shell"
+sudo mkdir -p "$SHELL_CGROUP"
+sudo chown "$(id -u):$(id -g)" "$SHELL_CGROUP"
+relative_leaf="${SHELL_CGROUP#/sys/fs/cgroup}"
+relative_leaf="${relative_leaf#/}"
+if ! grep -qx "0::/${relative_leaf}" /proc/self/cgroup; then
+  echo $$ | sudo tee "$SHELL_CGROUP/cgroup.procs" >/dev/null
+  grep -qx "0::/${relative_leaf}" /proc/self/cgroup \
     || fail "the e2e shell could not enter the delegated cgroup subtree, so the daemon cannot migrate QEMU into instance cgroups"
-  echo "e2e shell entered cgroup: $(cat /proc/self/cgroup)"
 fi
+echo "e2e shell cgroup: $(cat /proc/self/cgroup)"
 
 # Prove exec still works after entering the delegated subtree: a spawn that
 # fails here would surface later as a bare "failed to execute QEMU".
