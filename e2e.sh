@@ -151,10 +151,32 @@ api() {
   fi
 }
 
+# Read a field from an instance payload. The daemon returns the instance object
+# at the top level; an {instance: ...} envelope is accepted too so the parser
+# cannot silently drift from the API again.
+instance_field() {
+  local field=$1 body=$2
+  if [ -z "$body" ]; then
+    body=$(api GET "/v1/tenants/e2e-user/instances/$IID")
+  fi
+  printf '%s' "$body" | FIELD="$field" python3 -c '
+import json, os, sys
+payload = json.load(sys.stdin)
+if isinstance(payload, dict) and isinstance(payload.get("instance"), dict):
+    payload = payload["instance"]
+value = payload.get(os.environ["FIELD"])
+if value is None:
+    value = ""
+print(value)
+' 2>/dev/null
+}
+
 instance_state() {
-  api GET "/v1/tenants/e2e-user/instances/$IID" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance"]["state"])' 2>/dev/null \
-    || echo "gone"
+  local body state
+  body=$(api GET "/v1/tenants/e2e-user/instances/$IID")
+  state=$(instance_field state "$body")
+  [ -n "$state" ] || fail "instance payload carried no state: $body"
+  echo "$state"
 }
 
 wait_for_state() {
@@ -167,7 +189,7 @@ wait_for_state() {
     if [ "$state" = "$wanted" ]; then
       return 0
     fi
-    if [ "$state" = "failed" ]; then
+    if [ "$state" = "failed" ] || [ "$state" = "deleted" ]; then
       api GET "/v1/tenants/e2e-user/instances/$IID"; echo
       fail "instance entered the failed state while waiting for $wanted"
     fi
@@ -201,7 +223,7 @@ step "wait for ready"
 wait_for_state ready "$READY_TIMEOUT"
 DETAIL=$(api GET "/v1/tenants/e2e-user/instances/$IID")
 echo "$DETAIL" | head -c 1200; echo
-SSH_PORT=$(echo "$DETAIL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance"]["ssh_host_port"] or "")')
+SSH_PORT=$(instance_field ssh_host_port "$DETAIL")
 [ -n "$SSH_PORT" ] || fail "ready instance has no ssh_host_port"
 
 step "ssh into guest on 127.0.0.1:$SSH_PORT"
