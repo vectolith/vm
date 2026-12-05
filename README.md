@@ -49,8 +49,12 @@ hardware and applicable Apple licensing terms.
 - Rust stable toolchain
 - `qemu-system-x86_64`
 - `qemu-img`
-- KVM enabled and accessible to the invoking user
+- KVM enabled and accessible to the invoking user (optional for the CLI and
+  the TCG dev box; the daemon falls back to TCG emulation when `/dev/kvm` is
+  unavailable)
 - An existing QCOW2 disk image
+- For the service daemon: a delegated cgroup v2 subtree with the `cpu`,
+  `memory` and `pids` controllers enabled (see [Run the service daemon](#run-the-service-daemon))
 
 ## Build and test
 
@@ -192,6 +196,45 @@ The registry uses atomic file replacement to reduce the chance of a partially
 written state file. It is currently intended for a single local CLI writer;
 it is not yet a multi-process daemon database. A VM remains in `stopping`
 after a graceful shutdown request until process supervision is implemented.
+
+## Run the service daemon
+
+`vectolith-vmd` is the long-running service: it reconciles state, exposes
+health endpoints and serves the authenticated tenant API. Build it and point it
+at a private data directory:
+
+```sh
+cargo build --release -p vmd
+export VECTOLITH_VM_DATA_DIR=/var/lib/vectolith-vm   # absolute, owned by the daemon user, mode 0700
+export VECTOLITH_VM_LISTEN=127.0.0.1:8080
+```
+
+Resource limits are enforced through a delegated cgroup v2 subtree, and the
+daemon refuses to start without one. Preflight requires `cpu`, `memory` and
+`pids` to be available and enabled inside `VECTOLITH_VM_CGROUP_ROOT`:
+
+```sh
+sudo mkdir -p /sys/fs/cgroup/vectolith-vm
+echo "+cpu +memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control
+echo "+cpu +memory +pids" | sudo tee /sys/fs/cgroup/vectolith-vm/cgroup.subtree_control
+sudo chown vectolith:vectolith /sys/fs/cgroup/vectolith-vm
+export VECTOLITH_VM_CGROUP_ROOT=/sys/fs/cgroup/vectolith-vm
+```
+
+On a systemd host, do this from a unit with `Delegate=yes` so the delegation
+survives reboots. Then start the daemon and wait for readiness:
+
+```sh
+./target/release/vectolith-vmd &
+curl -fsS http://127.0.0.1:8080/health/ready
+```
+
+Readiness returns HTTP 503 with an unresolved-item count while host preflight or
+startup reconciliation has open items; instance creation is rejected until it is
+clear. The listener is loopback-only by design. Configuration, startup order and
+the readiness contract are in [Service daemon](docs/service-daemon.md); the
+tenant API is in [HTTP API](docs/http-api.md) and [openapi.yaml](openapi.yaml),
+with a dependency-free client in `examples/python`.
 
 ## Project status
 
