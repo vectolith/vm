@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to this project are documented here.
-The format follows Keep a Changelog. The project is not yet tagged for release;
+The format follows Keep a Changelog. No version has been released yet, so
 everything below is under Unreleased.
 
 ## Unreleased
@@ -24,8 +24,19 @@ everything below is under Unreleased.
   destroy [--purge].
 - `start --wait` polls for a real SSH banner rather than a TCP accept, so
   socket-activated sshd under TCG no longer produces a false failure.
-- CI workflow running build, test, rustfmt check, clippy (deny warnings) and
-  shellcheck on the dev box script.
+    - `e2e.sh` exercises the complete customer-visible lifecycle against a real
+      daemon and a real guest: register application, tenant, API key and image,
+      create an instance, wait for `ready`, SSH into the guest, stop, start, and
+      delete. Every step asserts its own outcome and the run writes a transcript
+      for evidence.
+    - `e2e.sh` delegates its own cgroup v2 subtree when
+      `VECTOLITH_VM_CGROUP_ROOT` is unset, so the harness runs unattended on a
+      fresh host or CI runner while still proving the same enforcement path.
+    - CI workflow running build, test, rustfmt check, clippy (deny warnings) and
+      shellcheck on the dev box script and the end-to-end script.
+    - End-to-end CI workflow that boots a real guest (QEMU TCG, no KVM on hosted
+      runners) and runs the full lifecycle, uploading the transcript as a build
+      artifact.
 - ARCHITECTURE, CONTRIBUTING and SECURITY documents.
 
 ### Fixed

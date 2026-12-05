@@ -61,6 +61,11 @@ jobs:
       - name: Run ShellCheck
         run: shellcheck --severity=warning ubuntu-tcg-devbox.sh
 
+      - name: Check end-to-end script
+        run: |
+          bash -n e2e.sh
+          shellcheck --severity=warning e2e.sh
+
       - name: Check usage exit code
         shell: bash
         run: |

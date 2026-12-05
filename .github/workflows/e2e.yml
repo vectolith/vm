@@ -1,0 +1,86 @@
+name: End-to-end
+
+# Runs the full customer-visible lifecycle against a real daemon and a real
+# guest: create -> ready -> SSH -> stop -> start -> delete. GitHub-hosted
+# runners have no /dev/kvm, so QEMU falls back to TCG and the guest boots
+# slowly; the job budget reflects that.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE_PATH: /home/runner/vectolith-images/ubuntu-24.04-server-cloudimg-amd64.img
+  IMAGE_URL: https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
+
+jobs:
+  lifecycle:
+    name: Instance lifecycle (TCG)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install QEMU, cloud-init tooling and clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            qemu-system-x86 qemu-utils genisoimage openssh-client shellcheck
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.91.1
+        with:
+          toolchain: 1.91.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache the guest image
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.IMAGE_PATH }}
+          key: guest-image-noble-amd64
+
+      - name: Download the guest image
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$(dirname "$IMAGE_PATH")"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$IMAGE_PATH" "$IMAGE_URL"
+          qemu-img info "$IMAGE_PATH"
+
+      - name: Build the workspace
+        run: cargo build --workspace --locked
+
+      - name: Lint the end-to-end script
+        run: shellcheck --severity=warning e2e.sh
+
+      - name: Run the lifecycle test
+        env:
+          VECTOLITH_VM_E2E_IMAGE: ${{ env.IMAGE_PATH }}
+          VECTOLITH_VM_BIN: ${{ github.workspace }}/target/debug/vectolith-vm
+          VECTOLITH_VMD_BIN: ${{ github.workspace }}/target/debug/vectolith-vmd
+          VECTOLITH_VM_E2E_DATA_DIR: ${{ runner.temp }}/vectolith-e2e
+          VECTOLITH_VM_E2E_TRANSCRIPT: ${{ runner.temp }}/vectolith-e2e-transcript.log
+        run: ./e2e.sh
+
+      - name: Upload the transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-transcript
+          path: |
+            ${{ runner.temp }}/vectolith-e2e-transcript.log
+            ${{ runner.temp }}/vectolith-e2e/vmd.log
+          if-no-files-found: warn
