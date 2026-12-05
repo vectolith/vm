@@ -39,6 +39,50 @@ pub struct HostProfile {
 /// Pick the accelerator: KVM when the host exposes a usable device node,
 /// otherwise QEMU TCG software emulation, so the service also runs on hosts,
 /// CI runners and containers without nested virtualization.
+/// Read a positive integer override from the environment.
+fn capacity_override(variable: &str) -> anyhow::Result<Option<u64>> {
+    let Some(raw) = std::env::var_os(variable) else {
+        return Ok(None);
+    };
+    let raw = raw.to_string_lossy();
+    let parsed: u64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{variable} must be a positive integer, got {raw}"))?;
+    if parsed == 0 {
+        anyhow::bail!("{variable} must be greater than zero");
+    }
+    Ok(Some(parsed))
+}
+
+/// Apply an operator override, never allowing it to exceed the real host size.
+fn clamp_override<T>(variable: &str, detected: T, ceiling: T) -> anyhow::Result<T>
+where
+    T: Copy + Ord + TryFrom<u64>,
+{
+    let Some(requested) = capacity_override(variable)? else {
+        return Ok(detected);
+    };
+    let requested = T::try_from(requested)
+        .map_err(|_| anyhow::anyhow!("{variable} is outside the supported range"))?;
+    Ok(requested.min(ceiling).max(detected))
+}
+
+/// Total physical memory in MiB, used as the ceiling for memory overrides.
+fn total_memory_mib() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|contents| {
+            contents
+                .lines()
+                .find(|line| line.starts_with("MemTotal:"))
+                .and_then(|line| line.split_whitespace().nth(1).map(str::to_owned))
+        })
+        .and_then(|kib| kib.parse::<u64>().ok())
+        .map(|kib| kib / 1024)
+        .unwrap_or(0)
+}
+
 fn detect_acceleration() -> anyhow::Result<String> {
     match std::fs::OpenOptions::new()
         .read(true)
@@ -114,12 +158,30 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
     if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
         anyhow::bail!("host reports no allocatable CPU, memory, or disk capacity");
     }
-    Ok(HostProfile {
-        capacity: HostCapacityLimits {
-            vcpus,
+    // Operators running the daemon on a host whose free space is volatile
+    // (CI, shared build machines) can pin the advertised capacity instead of
+    // letting a momentarily small /proc/meminfo or statvfs reading reject
+    // every create. Overrides are clamped to real host sizes so they can
+    // never invent capacity the machine does not have.
+    let capacity = HostCapacityLimits {
+        vcpus: clamp_override("VECTOLITH_VM_CAPACITY_VCPUS", vcpus, detected_vcpus.max(1))?,
+        memory_mib: clamp_override(
+            "VECTOLITH_VM_CAPACITY_MEMORY_MIB",
             memory_mib,
+            total_memory_mib().max(1),
+        )?,
+        disk_bytes: clamp_override(
+            "VECTOLITH_VM_CAPACITY_DISK_BYTES",
             disk_bytes,
-        },
+            stats.f_blocks.saturating_mul(stats.f_frsize).max(1),
+        )?,
+    };
+    println!(
+        "VECTOLITH VM host capacity: vcpus={} memory_mib={} disk_bytes={} acceleration={acceleration}",
+        capacity.vcpus, capacity.memory_mib, capacity.disk_bytes
+    );
+    Ok(HostProfile {
+        capacity,
         acceleration,
     })
 }

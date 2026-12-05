@@ -3914,16 +3914,18 @@ impl TenancyStore {
     /// Record a volume and its service-derived disk path. Idempotent on
     /// (application, tenant, idempotency_key); an identical repeat returns the
     /// existing record, a divergent one is rejected.
-    pub fn create_volume(
-        &self,
-        volume_id: VolumeId,
-        application_id: ApplicationId,
-        tenant_id: TenantId,
-        idempotency_key: &str,
-        image_reference: &str,
-        disk_path: std::path::PathBuf,
-        capacity_bytes: u64,
-    ) -> Result<VolumeRecord, TenancyStoreError> {
+    pub fn create_volume(&self, request: NewVolume) -> Result<VolumeRecord, TenancyStoreError> {
+        let NewVolume {
+            id: volume_id,
+            application_id,
+            tenant_id,
+            idempotency_key,
+            image_reference,
+            disk_path,
+            capacity_bytes,
+        } = request;
+        let idempotency_key = idempotency_key.as_str();
+        let image_reference = image_reference.as_str();
         if idempotency_key.trim().is_empty() || idempotency_key.len() > 200 {
             return Err(TenancyStoreError::Validation(
                 "volume idempotency key must be 1..=200 characters".into(),
@@ -4397,39 +4399,39 @@ mod volume_store_tests {
         let (store, app, tenant) = setup();
         let path = volume_path();
         let first = store
-            .create_volume(
-                VolumeId::new(),
-                app.id,
-                tenant.id,
-                "key-1",
-                "linux:volume-test",
-                path.clone(),
-                8 * 1024 * 1024,
-            )
+            .create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "key-1".to_string(),
+                image_reference: "linux:volume-test".to_string(),
+                disk_path: path.clone(),
+                capacity_bytes: 8 * 1024 * 1024,
+            })
             .unwrap();
         let second = store
-            .create_volume(
-                VolumeId::new(),
-                app.id,
-                tenant.id,
-                "key-1",
-                "linux:volume-test",
-                path.clone(),
-                8 * 1024 * 1024,
-            )
+            .create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "key-1".to_string(),
+                image_reference: "linux:volume-test".to_string(),
+                disk_path: path.clone(),
+                capacity_bytes: 8 * 1024 * 1024,
+            })
             .unwrap();
         assert_eq!(first.id, second.id);
         assert_eq!(first.state, VolumeState::Reserved);
         assert!(matches!(
-            store.create_volume(
-                VolumeId::new(),
-                app.id,
-                tenant.id,
-                "key-1",
-                "linux:volume-test",
-                path,
-                9 * 1024 * 1024
-            ),
+            store.create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "key-1".to_string(),
+                image_reference: "linux:volume-test".to_string(),
+                disk_path: path,
+                capacity_bytes: 9 * 1024 * 1024,
+            }),
             Err(TenancyStoreError::IdempotencyConflict)
         ));
     }
@@ -4438,15 +4440,15 @@ mod volume_store_tests {
     fn volume_survives_instance_delete_by_detaching() {
         let (store, app, tenant) = setup();
         let volume = store
-            .create_volume(
-                VolumeId::new(),
-                app.id,
-                tenant.id,
-                "key-2",
-                "linux:volume-test",
-                volume_path(),
-                8 * 1024 * 1024,
-            )
+            .create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "key-2".to_string(),
+                image_reference: "linux:volume-test".to_string(),
+                disk_path: volume_path(),
+                capacity_bytes: 8 * 1024 * 1024,
+            })
             .unwrap();
         store
             .transition_volume(volume.id, VolumeState::Creating)
@@ -4486,20 +4488,35 @@ mod volume_store_tests {
     fn volume_ssh_port_is_stable_across_instances() {
         let (store, app, tenant) = setup();
         let volume = store
-            .create_volume(
-                VolumeId::new(),
-                app.id,
-                tenant.id,
-                "key-3",
-                "linux:volume-test",
-                volume_path(),
-                8 * 1024 * 1024,
-            )
+            .create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "key-3".to_string(),
+                image_reference: "linux:volume-test".to_string(),
+                disk_path: volume_path(),
+                capacity_bytes: 8 * 1024 * 1024,
+            })
             .unwrap();
         let first = store.allocate_volume_ssh_port(volume.id).unwrap();
         let second = store.allocate_volume_ssh_port(volume.id).unwrap();
         assert_eq!(first, second);
         assert!(first >= 2300);
-        assert!(matches!(store.delete_volume(volume.id), Ok(_)));
+        assert!(store.delete_volume(volume.id).is_ok());
     }
+}
+
+/// Everything needed to reserve a durable workspace volume.
+///
+/// Grouped into one value rather than six positional parameters so callers
+/// cannot silently swap the capacity and the idempotency key.
+#[derive(Debug, Clone)]
+pub struct NewVolume {
+    pub id: VolumeId,
+    pub application_id: ApplicationId,
+    pub tenant_id: TenantId,
+    pub idempotency_key: String,
+    pub image_reference: String,
+    pub disk_path: std::path::PathBuf,
+    pub capacity_bytes: u64,
 }

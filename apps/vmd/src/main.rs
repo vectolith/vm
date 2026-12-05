@@ -14,7 +14,7 @@ use std::{
 use tokio::net::TcpListener;
 use vm_core::{ApplicationId, InstanceId, InstanceSpec, OperationId, TenantId};
 use vm_runtime::startup::reconcile_before_ready;
-use vm_state::{Registry, TenancyStore, TenancyStoreError};
+use vm_state::{NewVolume, Registry, TenancyStore, TenancyStoreError};
 use vm_storage::{ManagedDiskRoot, ManagedVolumeRoot};
 
 #[derive(Clone)]
@@ -270,15 +270,15 @@ async fn create_volume(
         .map_err(|_| volume_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_unavailable"))?;
     let record = state
         .tenancy
-        .create_volume(
-            volume_id,
+        .create_volume(NewVolume {
+            id: volume_id,
             application_id,
-            tenant.id,
-            &request.idempotency_key,
-            &request.image_reference,
+            tenant_id: tenant.id,
+            idempotency_key: request.idempotency_key.clone(),
+            image_reference: request.image_reference.clone(),
             disk_path,
-            request.capacity_bytes,
-        )
+            capacity_bytes: request.capacity_bytes,
+        })
         .map_err(api_error)?;
     if materialize_volume(&state.tenancy, &record, &image)
         .await

@@ -131,15 +131,20 @@ step "register image"
 "$BIN" register-image --reference ubuntu-noble --guest-os linux --path "$IMAGE" --data-dir "$DATA" \
   || fail "image registration failed"
 
+start_daemon() {
+  nohup "$VMD" >>"$DAEMON_LOG" 2>&1 &
+  DAEMON_PID=$!
+  for _ in $(seq 1 60); do
+    if curl -fsS "$BASE/health/ready" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 step "start daemon"
-nohup "$VMD" >"$DAEMON_LOG" 2>&1 &
-for _ in $(seq 1 60); do
-  if curl -fsS "$BASE/health/ready" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-curl -fsS "$BASE/health/ready" || fail "daemon never reported ready; see $DAEMON_LOG"
+start_daemon || fail "daemon never reported ready; see $DAEMON_LOG"
 
 api() {
   local method=$1 path=$2 body=${3:-}
@@ -198,8 +203,24 @@ wait_for_state() {
   fail "timed out after ${timeout}s waiting for state $wanted"
 }
 
+step "create workspace volume"
+VBODY=$(python3 -c '
+import json
+print(json.dumps({
+    "external_subject": "e2e-user",
+    "idempotency_key": "e2e-volume-1",
+    "image_reference": "ubuntu-noble",
+    "capacity_bytes": 8589934592,
+}))
+')
+VRESP=$(api POST /v1/volumes "$VBODY")
+echo "$VRESP" | head -c 800; echo
+VID=$(echo "$VRESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)
+[ -n "$VID" ] || fail "volume creation returned no id"
+echo "volume_id: $VID"
+
 step "create instance"
-BODY=$(PUB="$PUB" python3 -c '
+BODY=$(PUB="$PUB" VID="$VID" python3 -c '
 import json, os
 print(json.dumps({
     "external_subject": "e2e-user",
@@ -210,6 +231,7 @@ print(json.dumps({
         "guest_os": "linux",
         "image_reference": "ubuntu-noble",
         "ssh_authorized_keys": [os.environ["PUB"]],
+        "volume_id": os.environ["VID"],
     },
 }))
 ')
@@ -242,23 +264,91 @@ for attempt in $(seq 1 12); do
 done
 [ "$SSH_OK" -eq 1 ] || fail "could not SSH into the guest"
 
+step "write a file into the workspace"
+MARKER="persist-$(date +%s)-$$"
+WROTE=0
+for attempt in $(seq 1 6); do
+  if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=15 -o BatchMode=yes vectolith@127.0.0.1 \
+      "printf '%s' '$MARKER' > workspace-keep.txt && cat workspace-keep.txt" 2>&1); then
+    [ "$OUT" = "$MARKER" ] || fail "guest did not echo the marker back: $OUT"
+    WROTE=1
+    break
+  fi
+  echo "  write attempt $attempt failed; retrying"
+  sleep 5
+done
+[ "$WROTE" -eq 1 ] || fail "could not write the marker file into the guest"
+echo "marker $MARKER written to workspace-keep.txt in the guest home"
+
 step "stop"
 api POST "/v1/tenants/e2e-user/instances/$IID/stop" | head -c 300; echo
 wait_for_state stopped 300
 
+step "restart the daemon while the workspace is stopped"
+kill "$DAEMON_PID" 2>/dev/null || true
+wait "$DAEMON_PID" 2>/dev/null || true
+start_daemon || fail "daemon did not come back after restart; see $DAEMON_LOG"
+echo "daemon restarted"
+
+step "volume and instance survived the daemon restart"
+VOL=$(api GET "/v1/tenants/e2e-user/volumes/$VID")
+echo "$VOL" | head -c 800; echo
+echo "$VOL" | VID="$VID" python3 -c '
+import json, os, sys
+payload = json.load(sys.stdin)
+if isinstance(payload, dict) and not payload.get("id"):
+    payload = payload.get("volume", payload)
+assert payload.get("id") == os.environ["VID"], "volume id changed after restart"
+assert payload.get("disk_path"), "volume lost its disk path after restart"
+' || fail "workspace volume did not survive the daemon restart"
+STATE_AFTER_RESTART=$(instance_state)
+[ "$STATE_AFTER_RESTART" = "stopped" ] \
+  || fail "instance should still be stopped after the restart, got $STATE_AFTER_RESTART"
+echo "volume $VID and instance $IID still present and consistent"
+
 step "start again"
 api POST "/v1/tenants/e2e-user/instances/$IID/start" | head -c 300; echo
 wait_for_state ready "$READY_TIMEOUT"
-SSH_PORT_2=$(api GET "/v1/tenants/e2e-user/instances/$IID" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["instance"]["ssh_host_port"] or "")')
+SSH_PORT_2=$(instance_field ssh_host_port "$(api GET "/v1/tenants/e2e-user/instances/$IID")")
 [ "$SSH_PORT_2" = "$SSH_PORT" ] || fail "ssh port changed across stop/start: $SSH_PORT -> $SSH_PORT_2"
 echo "ssh port stable at $SSH_PORT"
+
+step "read the marker back after stop/start"
+RESTORED=0
+for attempt in $(seq 1 12); do
+  if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT_2" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=15 -o BatchMode=yes vectolith@127.0.0.1 \
+      'cat workspace-keep.txt' 2>&1); then
+    [ "$OUT" = "$MARKER" ] || fail "workspace lost the marker: expected $MARKER, got $OUT"
+    RESTORED=1
+    break
+  fi
+  echo "  read attempt $attempt failed; retrying"
+  sleep 10
+done
+[ "$RESTORED" -eq 1 ] || fail "could not read the marker back after stop/start"
+echo "workspace persisted $MARKER across stop, start and a daemon restart"
 
 step "delete"
 api DELETE "/v1/tenants/e2e-user/instances/$IID" | head -c 300; echo
 wait_for_state deleted 300
 IID=""
 
+step "the workspace volume is detached, not destroyed"
+VOL_AFTER_DELETE=$(api GET "/v1/tenants/e2e-user/volumes/$VID")
+echo "$VOL_AFTER_DELETE" | head -c 500; echo
+echo "$VOL_AFTER_DELETE" | python3 -c '
+import json, sys
+payload = json.load(sys.stdin)
+if isinstance(payload, dict) and not payload.get("id"):
+    payload = payload.get("volume", payload)
+assert not payload.get("attached_instance"), "volume is still attached after instance delete"
+assert payload.get("state") in ("ready", "detached"), f\"unexpected volume state {payload.get('state')}\"
+' || fail "workspace volume was destroyed or left attached"
+
 echo
-echo "E2E PASSED: create, ready, ssh, stop, start, delete ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+echo "E2E PASSED: volume, create, ready, ssh, write, stop, daemon restart, start, read-back, delete ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
 echo "transcript: $TRANSCRIPT"
