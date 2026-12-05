@@ -54,11 +54,13 @@ impl Runtime {
         pidfile: &Path,
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
-            config.validate_for_initial_backend()?;
-            let acceleration = config.hardware.acceleration.as_str();
-            if acceleration == "kvm" && !Path::new("/dev/kvm").exists() {
-                bail!("KVM unavailable: /dev/kvm does not exist; configure acceleration = \"tcg\" to use software emulation");
-            }
+        config.validate_for_initial_backend()?;
+        let acceleration = config.hardware.acceleration.as_str();
+        if acceleration == "kvm" && !Path::new("/dev/kvm").exists() {
+            bail!(
+                "KVM unavailable: /dev/kvm does not exist; configure acceleration = \"tcg\" to use software emulation"
+            );
+        }
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
@@ -99,9 +101,7 @@ impl Runtime {
         let nic = match config.network.mode.as_str() {
             "none" => "none".to_string(),
             _ => match config.network.ssh_host_port {
-                Some(port) => format!(
-                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
-                ),
+                Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
                 None => "user,model=virtio-net-pci".to_string(),
             },
         };
@@ -110,12 +110,12 @@ impl Runtime {
             .arg("-no-user-config")
             .arg("-name")
             .arg(&config.vm.name)
-                .arg("-machine")
-                .arg(format!("q35,accel={acceleration}"))
-                .arg("-display")
-                .arg("none")
-                .arg("-cpu")
-                .arg(if acceleration == "kvm" { "host" } else { "max" })
+            .arg("-machine")
+            .arg(format!("q35,accel={acceleration}"))
+            .arg("-display")
+            .arg("none")
+            .arg("-cpu")
+            .arg(if acceleration == "kvm" { "host" } else { "max" })
             .arg("-smp")
             .arg(config.hardware.cpus.to_string())
             .arg("-m")
@@ -131,7 +131,15 @@ impl Runtime {
             .arg("-boot")
             .arg("order=c")
             .arg("-rtc")
-            .arg("base=utc")
+            .arg("base=utc");
+        if config.cloud_init.enabled {
+            let seed = Self::write_cloud_init_seed(config, pidfile)?;
+            command.arg("-drive").arg(format!(
+                "file={},format=raw,if=virtio,readonly=on",
+                seed.display()
+            ));
+        }
+        command
             .arg("-qmp")
             .arg(&qmp)
             .arg("-daemonize")
@@ -232,6 +240,55 @@ impl Runtime {
             );
         }
         Ok(true)
+    }
+
+    /// Render a NoCloud seed ISO next to the instance pidfile so first boot
+    /// creates the configured account with the given SSH keys.
+    fn write_cloud_init_seed(config: &VmConfig, pidfile: &Path) -> Result<PathBuf> {
+        let seed_dir = pidfile.with_extension("seed.d");
+        let seed_iso = pidfile.with_extension("seed.iso");
+        fs::create_dir_all(&seed_dir)?;
+        let hostname = config
+            .cloud_init
+            .hostname
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| config.vm.name.clone());
+        let user = config.cloud_init.user_or_default();
+        let keys = config
+            .cloud_init
+            .ssh_authorized_keys
+            .iter()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .map(|key| format!("      - {key}\n"))
+            .collect::<String>();
+        let meta_data = format!(
+            "instance-id: {}\nlocal-hostname: {}\n",
+            config.vm.uuid, hostname
+        );
+        let user_data = format!(
+            "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\nusers:\n  - name: {user}\n    shell: /bin/sh\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ sh, -c, \"rc-update add sshd default 2>/dev/null || systemctl enable --now ssh 2>/dev/null || true\" ]\n  - [ sh, -c, \"rc-service sshd restart 2>/dev/null || true\" ]\n"
+        );
+        fs::write(seed_dir.join("meta-data"), meta_data)?;
+        fs::write(seed_dir.join("user-data"), user_data)?;
+        let _ = fs::remove_file(&seed_iso);
+        let status = Command::new("genisoimage")
+            .arg("-quiet")
+            .arg("-output")
+            .arg(&seed_iso)
+            .arg("-volid")
+            .arg("cidata")
+            .arg("-joliet")
+            .arg("-rock")
+            .arg(seed_dir.join("user-data"))
+            .arg(seed_dir.join("meta-data"))
+            .status()
+            .context("failed to run genisoimage for the cloud-init seed")?;
+        if !status.success() {
+            bail!("genisoimage failed to build the cloud-init seed ISO");
+        }
+        Ok(seed_iso)
     }
 
     /// Serial console capture for an instance, kept next to its pidfile.

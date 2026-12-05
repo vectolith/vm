@@ -2,6 +2,7 @@ pub mod tenancy_store;
 pub use tenancy_store::{
     CapacityReservation, DiskAllocation, DiskAllocationStatus, HostCapacityLimits, OperationClaim,
     OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError,
+    sha256_file,
 };
 pub use vm_core::ManagedImage;
 
@@ -323,6 +324,21 @@ impl Registry {
         Ok(result)
     }
 
+    /// Forget a runtime record. Used after an instance is deleted and its QEMU
+    /// artifacts are gone; the authoritative tenancy record is unaffected.
+    pub fn remove(&self, id: Uuid) -> Result<(), RegistryError> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
+        let mut data = self.load()?;
+        if data.vms.remove(&id).is_none() {
+            return Err(RegistryError::NotFound(id));
+        }
+        self.write_data(&data)?;
+        Ok(())
+    }
+
     pub fn get(&self, id: Uuid) -> Result<VmRecord, RegistryError> {
         self.load()?
             .vms
@@ -346,10 +362,10 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-        use vm_core::{
-            FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, NetworkConfig,
-            StorageConfig, VmIdentity,
-        };
+    use vm_core::{
+        FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, NetworkConfig, StorageConfig,
+        VmIdentity,
+    };
 
     fn sample_config() -> VmConfig {
         VmConfig {
@@ -369,18 +385,19 @@ mod tests {
                 disk: "/tmp/test.qcow2".into(),
                 format: "qcow2".into(),
             },
-                firmware: FirmwareConfig {
-                    kind: "bios".into(),
-                    secure_boot: false,
-                },
-                network: NetworkConfig {
-                    mode: "user".into(),
-                    ssh_host_port: None,
-                },
-            }
+            firmware: FirmwareConfig {
+                kind: "bios".into(),
+                secure_boot: false,
+            },
+            network: NetworkConfig {
+                mode: "user".into(),
+                ssh_host_port: None,
+            },
+            cloud_init: Default::default(),
         }
+    }
 
-        fn temp_registry_path() -> PathBuf {
+    fn temp_registry_path() -> PathBuf {
         std::env::temp_dir().join(format!("vectolith-registry-{}.json", Uuid::new_v4()))
     }
 

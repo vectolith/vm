@@ -180,6 +180,124 @@ fn authenticate(
     tenancy.authenticate_application(api_key).map_err(api_error)
 }
 
+#[derive(Serialize)]
+struct LifecycleResponse {
+    instance: vm_core::Instance,
+    operation: vm_state::ProvisioningOperation,
+}
+
+/// Shared handler body for start, stop and delete: authenticate the
+/// application, resolve the tenant, queue the durable operation and return it.
+async fn lifecycle_request(
+    state: &ServiceState,
+    headers: &HeaderMap,
+    external_subject: &str,
+    instance_id: &str,
+    kind: &str,
+) -> Result<(StatusCode, Json<LifecycleResponse>), (StatusCode, Json<ErrorResponse>)> {
+    if !state.readiness.ready {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                error: "service_not_ready",
+            }),
+        ));
+    }
+    let application_id = authenticate(headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, external_subject)
+        .map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(instance_id)
+        .map(InstanceId)
+        .map_err(|_| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(ErrorResponse {
+                    error: "instance_not_found",
+                }),
+            )
+        })?;
+    let operation = state
+        .tenancy
+        .enqueue_lifecycle_operation(application_id, tenant.id, parsed, kind)
+        .map_err(lifecycle_error)?;
+    let instance = state
+        .tenancy
+        .get_instance(application_id, tenant.id, parsed)
+        .map_err(lifecycle_error)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(LifecycleResponse {
+            instance,
+            operation,
+        }),
+    ))
+}
+
+fn lifecycle_error(error: TenancyStoreError) -> (StatusCode, Json<ErrorResponse>) {
+    match error {
+        TenancyStoreError::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "instance_not_found",
+            }),
+        ),
+        TenancyStoreError::Validation(_) => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "invalid_instance_state",
+            }),
+        ),
+        other => api_error(other),
+    }
+}
+
+async fn start_instance(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, instance_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<LifecycleResponse>), (StatusCode, Json<ErrorResponse>)> {
+    lifecycle_request(
+        &state,
+        &headers,
+        &external_subject,
+        &instance_id,
+        "start_instance",
+    )
+    .await
+}
+
+async fn stop_instance(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, instance_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<LifecycleResponse>), (StatusCode, Json<ErrorResponse>)> {
+    lifecycle_request(
+        &state,
+        &headers,
+        &external_subject,
+        &instance_id,
+        "stop_instance",
+    )
+    .await
+}
+
+async fn delete_instance(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, instance_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<LifecycleResponse>), (StatusCode, Json<ErrorResponse>)> {
+    lifecycle_request(
+        &state,
+        &headers,
+        &external_subject,
+        &instance_id,
+        "delete_instance",
+    )
+    .await
+}
+
 async fn get_instance(
     State(state): State<ServiceState>,
     headers: HeaderMap,
@@ -392,7 +510,15 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/v1/tenants/{external_subject}/instances/{instance_id}",
-            get(get_instance),
+            get(get_instance).delete(delete_instance),
+        )
+        .route(
+            "/v1/tenants/{external_subject}/instances/{instance_id}/start",
+            post(start_instance),
+        )
+        .route(
+            "/v1/tenants/{external_subject}/instances/{instance_id}/stop",
+            post(stop_instance),
         )
         .route(
             "/v1/tenants/{external_subject}/instances/{instance_id}/operations",

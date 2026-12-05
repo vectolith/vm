@@ -298,6 +298,38 @@ impl TenancyStore {
         Ok(tenant)
     }
 
+    /// Resolve a tenant by external subject across every application. The admin
+    /// CLI uses this when the operator knows the subject but not the owning
+    /// application; an ambiguous subject is rejected rather than guessed.
+    pub fn get_tenant_by_external_subject_any(
+        &self,
+        external_subject: &str,
+    ) -> Result<Tenant, TenancyStoreError> {
+        if external_subject.trim().is_empty() {
+            return Err(TenancyStoreError::Validation(
+                "tenant subject cannot be empty".into(),
+            ));
+        }
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement =
+            conn.prepare("SELECT document FROM tenants WHERE external_subject = ?1")?;
+        let rows = statement.query_map([external_subject], |row| row.get::<_, String>(0))?;
+        let mut tenants = Vec::new();
+        for row in rows {
+            tenants.push(serde_json::from_str::<Tenant>(&row?)?);
+        }
+        match tenants.len() {
+            0 => Err(TenancyStoreError::NotFound),
+            1 => Ok(tenants.remove(0)),
+            _ => Err(TenancyStoreError::Validation(
+                "external subject is ambiguous across applications".into(),
+            )),
+        }
+    }
+
     pub fn register_application(&self, app: Application) -> Result<Application, TenancyStoreError> {
         app.validate()
             .map_err(|error| TenancyStoreError::Validation(error.to_string()))?;
@@ -1258,6 +1290,298 @@ impl TenancyStore {
     /// Atomically claim the oldest accepted operation or a running operation
     /// whose lease has expired. SQLite's IMMEDIATE transaction serializes claims
     /// across daemon processes sharing this database.
+    /// Queue a durable lifecycle operation (start, stop or delete) for a
+    /// tenant instance. Duplicate requests are coalesced: while an operation of
+    /// the same kind is still accepted or running its record is returned
+    /// unchanged, so retries are safe.
+    pub fn enqueue_lifecycle_operation(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: InstanceId,
+        kind: &str,
+    ) -> Result<ProvisioningOperation, TenancyStoreError> {
+        if !matches!(kind, "start_instance" | "stop_instance" | "delete_instance") {
+            return Err(TenancyStoreError::Validation(
+                "unsupported lifecycle operation kind".into(),
+            ));
+        }
+        self.ensure_tenant_enabled(application_id, tenant_id)?;
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let instance_document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+                params![
+                    instance_id.to_string(),
+                    application_id.to_string(),
+                    tenant_id.to_string()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let instance: Instance =
+            serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
+        match kind {
+            "start_instance" => {
+                if instance.state != InstanceState::Stopped {
+                    return Err(TenancyStoreError::Validation(
+                        "instance can only be started from the stopped state".into(),
+                    ));
+                }
+            }
+            "stop_instance" => {
+                if !matches!(instance.state, InstanceState::Ready | InstanceState::Busy) {
+                    return Err(TenancyStoreError::Validation(
+                        "instance can only be stopped from the ready or busy state".into(),
+                    ));
+                }
+            }
+            _ => {
+                if instance.state == InstanceState::Deleted {
+                    return Err(TenancyStoreError::Validation(
+                        "instance is already deleted".into(),
+                    ));
+                }
+            }
+        }
+        let pending: Option<String> = tx
+            .query_row(
+                "SELECT document FROM operations WHERE instance_id = ?1 AND kind = ?2
+                 AND status IN ('accepted', 'running') ORDER BY created_at_unix DESC, rowid DESC LIMIT 1",
+                params![instance_id.to_string(), kind],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(document) = pending {
+            let operation: ProvisioningOperation = serde_json::from_str(&document)?;
+            tx.commit()?;
+            return Ok(operation);
+        }
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE instance_id = ?1
+             AND status IN ('accepted', 'running'))",
+            [instance_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return Err(TenancyStoreError::Validation(
+                "another operation is already pending for this instance".into(),
+            ));
+        }
+        let now = now_unix();
+        let operation = ProvisioningOperation {
+            id: OperationId::new(),
+            application_id,
+            tenant_id,
+            instance_id,
+            kind: kind.to_owned(),
+            status: OperationStatus::Accepted,
+            created_at_unix: now,
+            updated_at_unix: now,
+            error: None,
+        };
+        tx.execute(
+            "INSERT INTO operations
+             (id, application_id, tenant_id, instance_id, status, document, created_at_unix, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                operation.id.to_string(),
+                application_id.to_string(),
+                tenant_id.to_string(),
+                instance_id.to_string(),
+                "accepted",
+                serde_json::to_string(&operation)?,
+                to_sql_u64(now),
+                operation.kind.clone()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(operation)
+    }
+
+    /// Move an instance to a new state while the caller still owns a live
+    /// lifecycle operation lease. Used for intermediate states such as
+    /// Stopping, so a failed worker never leaves a dangling transition.
+    pub fn transition_lifecycle_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        next: InstanceState,
+    ) -> Result<Instance, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
+                 AND status = 'running' AND lease_expires_at_unix > ?3",
+                params![operation_id.to_string(), worker_id, to_sql_u64(now)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let operation: ProvisioningOperation =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::OperationClaimLost)?)?;
+        if !matches!(
+            operation.kind.as_str(),
+            "start_instance" | "stop_instance" | "delete_instance"
+        ) {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let instance_document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+                params![
+                    operation.instance_id.to_string(),
+                    operation.application_id.to_string(),
+                    operation.tenant_id.to_string()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut instance: Instance =
+            serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
+        if instance.state == next {
+            tx.commit()?;
+            return Ok(instance);
+        }
+        if !valid_instance_transition(instance.state, next) {
+            return Err(TenancyStoreError::InvalidInstanceTransition);
+        }
+        instance.state = next;
+        instance.updated_at_unix = now;
+        tx.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2 AND application_id = ?3 AND tenant_id = ?4",
+            params![
+                serde_json::to_string(&instance)?,
+                instance.id.to_string(),
+                operation.application_id.to_string(),
+                operation.tenant_id.to_string()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(instance)
+    }
+
+    /// Finish a claimed lifecycle operation. A successful delete also retires
+    /// the runtime binding, capacity reservation and disk journal so a deleted
+    /// instance holds no host resources.
+    pub fn complete_lifecycle_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        next: InstanceState,
+        error: Option<String>,
+    ) -> Result<Instance, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let failed = error.is_some();
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM operations WHERE id = ?1 AND lease_owner = ?2
+                 AND status = 'running' AND lease_expires_at_unix > ?3",
+                params![operation_id.to_string(), worker_id, to_sql_u64(now)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut operation: ProvisioningOperation =
+            serde_json::from_str(&document.ok_or(TenancyStoreError::OperationClaimLost)?)?;
+        if !matches!(
+            operation.kind.as_str(),
+            "start_instance" | "stop_instance" | "delete_instance"
+        ) {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let instance_document: Option<String> = tx
+            .query_row(
+                "SELECT document FROM instances WHERE id = ?1 AND application_id = ?2 AND tenant_id = ?3",
+                params![
+                    operation.instance_id.to_string(),
+                    operation.application_id.to_string(),
+                    operation.tenant_id.to_string()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut instance: Instance =
+            serde_json::from_str(&instance_document.ok_or(TenancyStoreError::NotFound)?)?;
+        let target = if failed { InstanceState::Failed } else { next };
+        if instance.state != target {
+            if !valid_instance_transition(instance.state, target) {
+                if !failed {
+                    return Err(TenancyStoreError::InvalidInstanceTransition);
+                }
+                operation.status = OperationStatus::Failed;
+            } else {
+                instance.state = target;
+                instance.updated_at_unix = now;
+            }
+        }
+        if !failed && target == InstanceState::Deleted {
+            tx.execute(
+                "DELETE FROM runtime_bindings WHERE instance_id = ?1",
+                [instance.id.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM instance_capacity_reservations WHERE instance_id = ?1",
+                [instance.id.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM disk_allocations WHERE instance_id = ?1",
+                [instance.id.to_string()],
+            )?;
+        }
+        operation.status = if failed {
+            OperationStatus::Failed
+        } else {
+            OperationStatus::Succeeded
+        };
+        operation.updated_at_unix = now;
+        operation.error = error;
+        tx.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2 AND application_id = ?3 AND tenant_id = ?4",
+            params![
+                serde_json::to_string(&instance)?,
+                instance.id.to_string(),
+                operation.application_id.to_string(),
+                operation.tenant_id.to_string()
+            ],
+        )?;
+        let changed = tx.execute(
+            "UPDATE operations SET status = ?1, document = ?2, lease_owner = NULL,
+             lease_expires_at_unix = 0 WHERE id = ?3 AND status = 'running'
+             AND lease_owner = ?4 AND lease_expires_at_unix > ?5",
+            params![
+                if failed { "failed" } else { "succeeded" },
+                serde_json::to_string(&operation)?,
+                operation_id.to_string(),
+                worker_id,
+                to_sql_u64(now)
+            ],
+        )?;
+        if changed != 1 {
+            return Err(TenancyStoreError::OperationClaimLost);
+        }
+        tx.commit()?;
+        Ok(instance)
+    }
+
     pub fn claim_next_operation(
         &self,
         worker_id: &str,
@@ -2120,7 +2444,7 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, TenancyStoreError> {
+pub fn sha256_file(path: &Path) -> Result<String, TenancyStoreError> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
@@ -2238,6 +2562,7 @@ mod tests {
             },
             guest_os: "linux".into(),
             image_reference: "linux-stable".into(),
+            ssh_authorized_keys: Vec::new(),
         }
     }
 
@@ -2272,6 +2597,7 @@ mod tests {
             },
             guest_os: "linux".into(),
             image_reference: "linux:stable-x86_64".into(),
+            ssh_authorized_keys: Vec::new(),
         };
         assert_eq!(
             store.resolve_image_for_instance(&request).unwrap(),
@@ -2977,5 +3303,67 @@ mod tests {
             store.authorize_workload(app.id, TenantId::new(), workload.id),
             Err(TenancyStoreError::TenantScopeMismatch)
         ));
+    }
+
+    fn drain_provisioning(store: &TenancyStore, worker: &str) {
+        let claim = store.claim_next_operation(worker, 60).unwrap().unwrap();
+        store
+            .complete_operation_claim(
+                claim.operation.id,
+                worker,
+                InstanceState::Failed,
+                Some("test failure".into()),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn lifecycle_start_requires_stopped_instance() {
+        let (store, app, tenant) = setup();
+        let instance = store
+            .create_instance(app.id, tenant.id, "lifecycle-1", spec())
+            .unwrap();
+        drain_provisioning(&store, "worker-1");
+        let error = store
+            .enqueue_lifecycle_operation(app.id, tenant.id, instance.id, "start_instance")
+            .unwrap_err();
+        assert!(matches!(error, TenancyStoreError::Validation(_)));
+        let delete = store
+            .enqueue_lifecycle_operation(app.id, tenant.id, instance.id, "delete_instance")
+            .unwrap();
+        assert_eq!(delete.kind, "delete_instance");
+    }
+
+    #[test]
+    fn lifecycle_operations_are_coalesced_and_lease_bound() {
+        let (store, app, tenant) = setup();
+        let instance = store
+            .create_instance(app.id, tenant.id, "lifecycle-2", spec())
+            .unwrap();
+        drain_provisioning(&store, "worker-1");
+        let first = store
+            .enqueue_lifecycle_operation(app.id, tenant.id, instance.id, "delete_instance")
+            .unwrap();
+        let second = store
+            .enqueue_lifecycle_operation(app.id, tenant.id, instance.id, "delete_instance")
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        let error = store
+            .complete_lifecycle_claim(first.id, "worker-1", InstanceState::Deleted, None)
+            .unwrap_err();
+        assert!(matches!(error, TenancyStoreError::OperationClaimLost));
+        assert!(matches!(
+            store.enqueue_lifecycle_operation(app.id, tenant.id, instance.id, "reboot"),
+            Err(TenancyStoreError::Validation(_))
+        ));
+        let claim = store.claim_next_operation("worker-1", 60).unwrap().unwrap();
+        assert_eq!(claim.operation.kind, "delete_instance");
+        store
+            .transition_lifecycle_claim(claim.operation.id, "worker-1", InstanceState::Deleting)
+            .unwrap();
+        let deleted = store
+            .complete_lifecycle_claim(claim.operation.id, "worker-1", InstanceState::Deleted, None)
+            .unwrap();
+        assert_eq!(deleted.state, InstanceState::Deleted);
     }
 }

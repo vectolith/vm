@@ -146,21 +146,53 @@ pub async fn run(
                 let runtime_was_running = registry
                     .get(claim.operation.instance_id.0)
                     .is_ok_and(|record| record.status == VmStatus::Running);
-                if let Err(error) = provision_with_heartbeat(
-                    &tenancy,
-                    &registry,
-                    &disk_root,
-                    &runtime_root,
-                    &worker_id,
-                    claim.operation.id,
-                    claim.operation.application_id,
-                    claim.operation.tenant_id,
-                    claim.operation.instance_id,
-                    capacity,
-                    &acceleration,
-                )
-                .await
-                {
+                let lifecycle = claim.operation.kind != "provision_instance";
+                let outcome = if lifecycle {
+                    lifecycle_with_heartbeat(
+                        &tenancy,
+                        &registry,
+                        &runtime_root,
+                        &disk_root,
+                        &worker_id,
+                        claim.operation.id,
+                        claim.operation.application_id,
+                        claim.operation.tenant_id,
+                        claim.operation.instance_id,
+                        capacity,
+                        &acceleration,
+                        claim.operation.kind.as_str(),
+                    )
+                    .await
+                } else {
+                    provision_with_heartbeat(
+                        &tenancy,
+                        &registry,
+                        &disk_root,
+                        &runtime_root,
+                        &worker_id,
+                        claim.operation.id,
+                        claim.operation.application_id,
+                        claim.operation.tenant_id,
+                        claim.operation.instance_id,
+                        capacity,
+                        &acceleration,
+                    )
+                    .await
+                };
+                if let Err(error) = outcome {
+                    if lifecycle {
+                        eprintln!(
+                            "VECTOLITH VM lifecycle operation {} ({}) failed: {error:#}",
+                            claim.operation.id, claim.operation.kind
+                        );
+                        let _ = tenancy.complete_lifecycle_claim(
+                            claim.operation.id,
+                            &worker_id,
+                            InstanceState::Failed,
+                            Some(error.to_string()),
+                        );
+                        continue;
+                    }
                     eprintln!(
                         "VECTOLITH VM provisioning operation {} failed: {error:#}",
                         claim.operation.id
@@ -433,43 +465,7 @@ async fn provision_one(
         );
     }
 
-    let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
-        .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
-    let guest_os = match instance.spec.guest_os.to_ascii_lowercase().as_str() {
-        "linux" => GuestOs::Linux,
-        "windows" => anyhow::bail!("Windows guest provisioning is not enabled on this backend yet"),
-        "macos" | "mac" => {
-            anyhow::bail!("macOS guests are unavailable on the generic Linux backend")
-        }
-        other => anyhow::bail!("unsupported guest OS for the initial backend: {other}"),
-    };
-    let config = VmConfig {
-        vm: VmIdentity {
-            name: format!("vct-{}", instance_id),
-            uuid: instance_id.0,
-            architecture: GuestArchitecture::X86_64,
-            guest_os,
-        },
-        hardware: HardwareConfig {
-            cpus: instance.spec.resources.vcpus,
-            memory_mb,
-            machine: "q35".into(),
-            acceleration: acceleration.to_owned(),
-        },
-        storage: StorageConfig {
-            disk: allocation.overlay_path.clone(),
-            format: "qcow2".into(),
-        },
-        firmware: FirmwareConfig {
-            kind: "bios".into(),
-            secure_boot: false,
-        },
-        network: vm_core::NetworkConfig {
-            mode: "user".into(),
-            ssh_host_port: None,
-        },
-    };
-    config.validate_for_initial_backend()?;
+    let config = build_vm_config(&instance, acceleration, allocation.overlay_path.clone())?;
 
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
@@ -542,5 +538,286 @@ async fn provision_one(
         let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
         return Err(error.into());
     }
+    Ok(())
+}
+
+/// Build the QEMU description for a tenant instance. Guest OS support and
+/// hardware limits are validated before the runtime ever sees the config.
+fn build_vm_config(
+    instance: &vm_core::Instance,
+    acceleration: &str,
+    disk: PathBuf,
+) -> anyhow::Result<VmConfig> {
+    let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
+        .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
+    let guest_os = match instance.spec.guest_os.to_ascii_lowercase().as_str() {
+        "linux" => GuestOs::Linux,
+        "windows" => anyhow::bail!("Windows guest provisioning is not enabled on this backend yet"),
+        "macos" | "mac" => {
+            anyhow::bail!("macOS guests are unavailable on the generic Linux backend")
+        }
+        other => anyhow::bail!("unsupported guest OS for the initial backend: {other}"),
+    };
+    let config = VmConfig {
+        vm: VmIdentity {
+            name: format!("vct-{}", instance.id),
+            uuid: instance.id.0,
+            architecture: GuestArchitecture::X86_64,
+            guest_os,
+        },
+        hardware: HardwareConfig {
+            cpus: instance.spec.resources.vcpus,
+            memory_mb,
+            machine: "q35".into(),
+            acceleration: acceleration.to_owned(),
+        },
+        storage: StorageConfig {
+            disk,
+            format: "qcow2".into(),
+        },
+        firmware: FirmwareConfig {
+            kind: "bios".into(),
+            secure_boot: false,
+        },
+        network: vm_core::NetworkConfig {
+            mode: "user".into(),
+            ssh_host_port: None,
+        },
+        cloud_init: vm_core::CloudInitConfig {
+            enabled: !instance.spec.ssh_authorized_keys.is_empty(),
+            hostname: Some(format!("vct-{}", instance.id)),
+            user: Some("vectolith".into()),
+            ssh_authorized_keys: instance.spec.ssh_authorized_keys.clone(),
+        },
+    };
+    config.validate_for_initial_backend()?;
+    Ok(config)
+}
+
+struct LifecycleContext<'a> {
+    tenancy: &'a TenancyStore,
+    registry: &'a Registry,
+    runtime_root: &'a std::path::Path,
+    disk_root: &'a ManagedDiskRoot,
+    worker_id: &'a str,
+    operation_id: vm_core::OperationId,
+    application_id: vm_core::ApplicationId,
+    tenant_id: vm_core::TenantId,
+    instance_id: vm_core::InstanceId,
+    capacity: HostCapacityLimits,
+    acceleration: &'a str,
+}
+
+impl LifecycleContext<'_> {
+    fn qmp_socket(&self) -> PathBuf {
+        self.runtime_root.join(format!("{}.qmp", self.instance_id))
+    }
+
+    fn pidfile(&self) -> PathBuf {
+        self.runtime_root.join(format!("{}.pid", self.instance_id))
+    }
+}
+
+// A lifecycle attempt needs the same tenancy/runtime/disk context as provisioning.
+#[allow(clippy::too_many_arguments)]
+async fn lifecycle_with_heartbeat(
+    tenancy: &TenancyStore,
+    registry: &Registry,
+    runtime_root: &std::path::Path,
+    disk_root: &ManagedDiskRoot,
+    worker_id: &str,
+    operation_id: vm_core::OperationId,
+    application_id: vm_core::ApplicationId,
+    tenant_id: vm_core::TenantId,
+    instance_id: vm_core::InstanceId,
+    capacity: HostCapacityLimits,
+    acceleration: &str,
+    kind: &str,
+) -> anyhow::Result<()> {
+    let context = LifecycleContext {
+        tenancy,
+        registry,
+        runtime_root,
+        disk_root,
+        worker_id,
+        operation_id,
+        application_id,
+        tenant_id,
+        instance_id,
+        capacity,
+        acceleration,
+    };
+    let work = async {
+        match kind {
+            "start_instance" => start_one(&context).await,
+            "stop_instance" => stop_one(&context).await,
+            "delete_instance" => delete_one(&context).await,
+            other => anyhow::bail!("unsupported operation kind: {other}"),
+        }
+    };
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = sleep(Duration::from_secs(20)) => {
+                tenancy.renew_operation_claim(operation_id, worker_id, LEASE_SECONDS)
+                    .map_err(|error| anyhow::anyhow!("operation lease renewal failed: {error}"))?;
+            }
+        }
+    }
+}
+
+/// Boot a stopped instance from its verified overlay. The instance only becomes
+/// Ready after QMP confirms the guest is running.
+async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
+    let LifecycleContext {
+        tenancy,
+        registry,
+        worker_id,
+        operation_id,
+        application_id,
+        tenant_id,
+        instance_id,
+        capacity,
+        acceleration,
+        disk_root,
+        ..
+    } = context;
+    tenancy.ensure_tenant_enabled(*application_id, *tenant_id)?;
+    let instance = tenancy.get_instance(*application_id, *tenant_id, *instance_id)?;
+    if instance.state != InstanceState::Stopped {
+        anyhow::bail!("instance state {:?} cannot be started", instance.state);
+    }
+    tenancy.resolve_image_for_instance(&instance.spec)?;
+    let allocation = tenancy.get_disk_allocation(*instance_id)?;
+    disk_root.validate_overlay_path(*instance_id, &allocation.overlay_path)?;
+    let overlay = allocation.overlay_path.clone();
+    let backing = allocation.backing_path.clone();
+    let allocation_capacity = allocation.capacity_bytes;
+    tokio::task::spawn_blocking(move || {
+        verify_qcow2_overlay(&overlay, &backing, allocation_capacity)
+    })
+    .await??;
+    tenancy.reserve_instance_capacity(
+        *instance_id,
+        instance.spec.resources.vcpus,
+        instance.spec.resources.memory_mib,
+        instance.spec.resources.disk_capacity_bytes,
+        *capacity,
+    )?;
+    let config = build_vm_config(&instance, acceleration, allocation.overlay_path.clone())?;
+    let qmp_socket = context.qmp_socket();
+    let pidfile = context.pidfile();
+    tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Starting)?;
+    if Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("a QEMU process for this instance is already running");
+    }
+    match registry.get(instance_id.0) {
+        Ok(_) => {
+            registry.update_definition(
+                instance_id.0,
+                config.clone(),
+                qmp_socket.clone(),
+                pidfile.clone(),
+            )?;
+        }
+        Err(_) => {
+            registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
+        }
+    }
+    registry.transition(instance_id.0, VmStatus::Starting, None)?;
+    let start_config = config.clone();
+    let start_qmp = qmp_socket.clone();
+    let start_pid = pidfile.clone();
+    tokio::task::spawn_blocking(move || {
+        Runtime::default().start(&start_config, &start_qmp, &start_pid)
+    })
+    .await??;
+    Runtime::wait_for_socket(&qmp_socket, 100).await?;
+    let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
+    let guest_status = status
+        .pointer("/return/status")
+        .and_then(serde_json::Value::as_str);
+    if !matches!(guest_status, Some("running" | "paused")) {
+        anyhow::bail!("QEMU did not reach a running state: {status}");
+    }
+    let _ = registry.transition(instance_id.0, VmStatus::Running, None);
+    if let Err(error) =
+        tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Ready, None)
+    {
+        let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+        let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Gracefully stop a running instance and release its compute reservation.
+async fn stop_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
+    let LifecycleContext {
+        tenancy,
+        registry,
+        worker_id,
+        operation_id,
+        application_id,
+        tenant_id,
+        instance_id,
+        ..
+    } = context;
+    let instance = tenancy.get_instance(*application_id, *tenant_id, *instance_id)?;
+    if !matches!(instance.state, InstanceState::Ready | InstanceState::Busy) {
+        anyhow::bail!("instance state {:?} cannot be stopped", instance.state);
+    }
+    let qmp_socket = context.qmp_socket();
+    let pidfile = context.pidfile();
+    tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Stopping)?;
+    let _ = registry.transition(instance_id.0, VmStatus::Stopping, None);
+    Runtime::graceful_shutdown(&pidfile, &qmp_socket, Duration::from_secs(60)).await?;
+    let _ = registry.transition(instance_id.0, VmStatus::Stopped, None);
+    tenancy.release_compute_capacity(*instance_id)?;
+    tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Stopped, None)?;
+    Ok(())
+}
+
+/// Destroy an instance: stop QEMU if present, remove the overlay and runtime
+/// files, then retire its capacity reservation and runtime binding.
+async fn delete_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
+    let LifecycleContext {
+        tenancy,
+        registry,
+        worker_id,
+        operation_id,
+        application_id,
+        tenant_id,
+        instance_id,
+        disk_root,
+        ..
+    } = context;
+    let instance = tenancy.get_instance(*application_id, *tenant_id, *instance_id)?;
+    if instance.state == InstanceState::Deleted {
+        tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Deleted, None)?;
+        return Ok(());
+    }
+    let qmp_socket = context.qmp_socket();
+    let pidfile = context.pidfile();
+    tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Deleting)?;
+    if Runtime::is_running(&pidfile, &qmp_socket)? {
+        Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(30)).await?;
+    }
+    let _ = std::fs::remove_file(Runtime::console_log_path(&pidfile));
+    let _ = std::fs::remove_file(&pidfile);
+    let _ = std::fs::remove_file(&qmp_socket);
+    if let Ok(allocation) = tenancy.get_disk_allocation(*instance_id) {
+        disk_root.validate_overlay_path(*instance_id, &allocation.overlay_path)?;
+        match std::fs::remove_file(&allocation.overlay_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        tenancy.release_disk_capacity(*instance_id)?;
+    }
+    let _ = tenancy.release_compute_capacity(*instance_id);
+    let _ = registry.remove(instance_id.0);
+    tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Deleted, None)?;
     Ok(())
 }

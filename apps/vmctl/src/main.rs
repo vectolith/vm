@@ -1,10 +1,11 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::{env, fs, path::PathBuf, time::Duration};
+
 use uuid::Uuid;
-use vm_core::VmConfig;
+use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConfig};
 use vm_runtime::Runtime;
-use vm_state::{Registry, RegistryError, VmStatus};
+use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
 
 #[derive(Parser)]
 #[command(name = "vectolith-vm", version, about = "VECTOLITH VM management CLI")]
@@ -118,6 +119,54 @@ enum Commands {
         #[arg(long)]
         registry: Option<PathBuf>,
     },
+    /// Register an integrating application and print its id.
+    RegisterApplication {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        external_key: String,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Register a tenant account inside an application.
+    RegisterTenant {
+        #[arg(long)]
+        application_id: Uuid,
+        #[arg(long)]
+        subject: String,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Issue an API key for an application. The key is printed once.
+    RegisterApiKey {
+        #[arg(long)]
+        application_id: Uuid,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Register a managed QCOW2 boot image for tenant provisioning.
+    RegisterImage {
+        #[arg(long)]
+        reference: String,
+        #[arg(long)]
+        guest_os: String,
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// List managed images.
+    ListImages {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// List instances recorded for a tenant subject.
+    ListInstances {
+        #[arg(long)]
+        external_subject: String,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
 }
 
 fn default_registry_path() -> Result<PathBuf> {
@@ -206,6 +255,43 @@ async fn main() -> Result<()> {
     let runtime = Runtime::default();
 
     match cli.command {
+        Commands::RegisterApplication {
+            name,
+            external_key,
+            data_dir,
+        } => {
+            admin_register_application(&name, &external_key, data_dir)?;
+        }
+        Commands::RegisterTenant {
+            application_id,
+            subject,
+            data_dir,
+        } => {
+            admin_register_tenant(application_id, &subject, data_dir)?;
+        }
+        Commands::RegisterApiKey {
+            application_id,
+            data_dir,
+        } => {
+            admin_register_api_key(application_id, data_dir)?;
+        }
+        Commands::RegisterImage {
+            reference,
+            guest_os,
+            path,
+            data_dir,
+        } => {
+            admin_register_image(&reference, &guest_os, &path, data_dir)?;
+        }
+        Commands::ListImages { data_dir } => {
+            admin_list_images(data_dir)?;
+        }
+        Commands::ListInstances {
+            external_subject,
+            data_dir,
+        } => {
+            admin_list_instances(&external_subject, data_dir)?;
+        }
         Commands::CreateDisk { path, size_gib } => {
             let bytes = size_gib
                 .checked_mul(1024_u64.pow(3))
@@ -279,8 +365,35 @@ async fn main() -> Result<()> {
             pidfile,
             registry: registry_path,
         } => {
-            let vm = load_config(&config)?;
+            let mut vm = load_config(&config)?;
             vm.validate_for_initial_backend()?;
+            let mut ssh_private_key: Option<PathBuf> = None;
+            if vm.cloud_init.enabled && vm.cloud_init.ssh_authorized_keys.is_empty() {
+                let key_path = pidfile.with_extension("id_ed25519");
+                if !key_path.exists() {
+                    let status = std::process::Command::new("ssh-keygen")
+                        .arg("-q")
+                        .arg("-t")
+                        .arg("ed25519")
+                        .arg("-N")
+                        .arg("")
+                        .arg("-C")
+                        .arg(format!("vectolith-vm@{}", vm.vm.name))
+                        .arg("-f")
+                        .arg(&key_path)
+                        .status()
+                        .context("failed to run ssh-keygen for cloud-init access")?;
+                    if !status.success() {
+                        bail!("ssh-keygen failed to create {}", key_path.display());
+                    }
+                }
+                let public_key = fs::read_to_string(format!("{}.pub", key_path.display()))
+                    .context("reading the generated cloud-init public key")?;
+                vm.cloud_init
+                    .ssh_authorized_keys
+                    .push(public_key.trim().to_string());
+                ssh_private_key = Some(key_path);
+            }
             let registry = open_registry(registry_path)?;
             begin_start(&registry, &vm, qmp_socket.clone(), pidfile.clone())?;
 
@@ -317,6 +430,14 @@ async fn main() -> Result<()> {
             }
             registry.transition(vm.vm.uuid, VmStatus::Running, None)?;
             println!("VM launched: {} ({})", vm.vm.name, vm.vm.uuid);
+            if let (Some(key), Some(port)) = (&ssh_private_key, vm.network.ssh_host_port) {
+                println!(
+                    "SSH: ssh -i {} -p {} {}@127.0.0.1",
+                    key.display(),
+                    port,
+                    vm.cloud_init.user_or_default()
+                );
+            }
         }
         Commands::AttachDisk {
             qmp_socket,
@@ -602,6 +723,121 @@ async fn main() -> Result<()> {
             let registry = open_registry(registry_path)?;
             println!("{}", serde_json::to_string_pretty(&registry.get(uuid)?)?);
         }
+    }
+    Ok(())
+}
+
+fn default_data_dir() -> PathBuf {
+    env::var_os("VECTOLITH_VM_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/vectolith-vm"))
+}
+
+fn open_tenancy(data_dir: Option<PathBuf>) -> Result<TenancyStore> {
+    let dir = data_dir.unwrap_or_else(default_data_dir);
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(TenancyStore::open(dir.join("tenancy.sqlite3"))?)
+}
+
+fn admin_register_application(
+    name: &str,
+    external_key: &str,
+    data_dir: Option<PathBuf>,
+) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    let application = Application {
+        id: ApplicationId::new(),
+        name: name.to_owned(),
+        external_key: external_key.to_owned(),
+        enabled: true,
+    };
+    let application = store.register_application(application)?;
+    println!("application_id\t{}", application.id);
+    println!("external_key\t{}", application.external_key);
+    Ok(())
+}
+
+fn admin_register_tenant(
+    application_id: Uuid,
+    subject: &str,
+    data_dir: Option<PathBuf>,
+) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    let tenant = store.register_tenant(Tenant {
+        id: TenantId::new(),
+        application_id: ApplicationId(application_id),
+        external_subject: subject.to_owned(),
+        enabled: true,
+    })?;
+    println!("tenant_id\t{}", tenant.id);
+    println!("external_subject\t{}", tenant.external_subject);
+    Ok(())
+}
+
+fn admin_register_api_key(application_id: Uuid, data_dir: Option<PathBuf>) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    let api_key = format!("vct_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    store.register_api_key(ApplicationId(application_id), &api_key)?;
+    println!("api_key\t{api_key}");
+    println!();
+    println!("Store this key now: only its digest is persisted.");
+    Ok(())
+}
+
+fn admin_register_image(
+    reference: &str,
+    guest_os: &str,
+    path: &std::path::Path,
+    data_dir: Option<PathBuf>,
+) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    let info = vm_storage::inspect(path)?;
+    if info.format != "qcow2" {
+        bail!(
+            "managed images must be qcow2; {} is {}",
+            path.display(),
+            info.format
+        );
+    }
+    let backing_path = fs::canonicalize(path)
+        .with_context(|| format!("resolving image path {}", path.display()))?;
+    let sha256 = vm_state::sha256_file(&backing_path)?;
+    let image = store.register_managed_image(ManagedImage {
+        reference: reference.to_owned(),
+        guest_os: guest_os.to_owned(),
+        format: info.format,
+        sha256,
+        backing_path,
+        virtual_size_bytes: info.virtual_size_bytes,
+        enabled: true,
+    })?;
+    println!("image_reference\t{}", image.reference);
+    println!("virtual_size_bytes\t{}", image.virtual_size_bytes);
+    println!("sha256\t{}", image.sha256);
+    Ok(())
+}
+
+fn admin_list_images(data_dir: Option<PathBuf>) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    for image in store.list_managed_images()? {
+        println!(
+            "{}\t{}\t{}\t{}",
+            image.reference, image.guest_os, image.virtual_size_bytes, image.enabled
+        );
+    }
+    Ok(())
+}
+
+fn admin_list_instances(external_subject: &str, data_dir: Option<PathBuf>) -> Result<()> {
+    let store = open_tenancy(data_dir)?;
+    let tenant = store
+        .get_tenant_by_external_subject_any(external_subject)
+        .context("resolving tenant subject")?;
+    for instance in store.list_instances(tenant.application_id, tenant.id)? {
+        println!(
+            "{}\t{:?}\t{}\t{}",
+            instance.id, instance.state, instance.spec.profile, instance.spec.image_reference
+        );
     }
     Ok(())
 }

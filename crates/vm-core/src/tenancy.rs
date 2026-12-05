@@ -76,6 +76,10 @@ pub struct InstanceSpec {
     pub resources: ResourceProfile,
     pub guest_os: String,
     pub image_reference: String,
+    /// SSH public keys injected into the guest on first boot through the
+    /// cloud-init seed. Empty means the guest boots without an account key.
+    #[serde(default)]
+    pub ssh_authorized_keys: Vec<String>,
 }
 
 /// A service-managed, immutable guest image available to instance provisioning.
@@ -320,6 +324,7 @@ mod tests {
             },
             guest_os: "linux".into(),
             image_reference: "image:linux-stable".into(),
+            ssh_authorized_keys: Vec::new(),
         }
     }
 
