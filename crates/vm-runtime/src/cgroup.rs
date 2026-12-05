@@ -101,6 +101,32 @@ pub fn validate_delegated_root(root: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+/// Name of the leaf cgroup that holds the daemon own process.
+///
+/// cgroup v2 refuses ordinary processes in a cgroup that has controllers
+/// enabled for its children, so the daemon cannot live in the delegated root
+/// alongside the instance cgroups it creates.
+pub const DAEMON_CGROUP_NAME: &str = "vmd";
+
+/// Move the calling process into the daemon leaf cgroup below the root.
+///
+/// Writing our own PID into a leaf child satisfies the no-internal-processes
+/// rule, and fails loudly here - instead of at QEMU spawn time - when the
+/// delegated subtree is not writable by this user.
+pub fn place_daemon_in_subtree(root: &Path) -> Result<PathBuf> {
+    let directory = root.join(DAEMON_CGROUP_NAME);
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("creating daemon cgroup {}", directory.display()))?;
+    let pid = std::process::id();
+    fs::write(directory.join("cgroup.procs"), format!("{pid}\n")).with_context(|| {
+        format!(
+            "moving the daemon into {}: cgroup v2 forbids processes in a cgroup whose controllers are enabled for its children, and the daemon must be able to migrate QEMU into instance cgroups",
+            directory.display()
+        )
+    })?;
+    Ok(directory)
+}
+
 impl InstanceCgroup {
     /// Create a per-instance cgroup below an already delegated cgroup v2 root.
     /// The identifier must be a canonical UUID to prevent path traversal.
