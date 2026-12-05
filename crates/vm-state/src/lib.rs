@@ -346,9 +346,10 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vm_core::{
-        FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, StorageConfig, VmIdentity,
-    };
+        use vm_core::{
+            FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, NetworkConfig,
+            StorageConfig, VmIdentity,
+        };
 
     fn sample_config() -> VmConfig {
         VmConfig {
@@ -368,14 +369,18 @@ mod tests {
                 disk: "/tmp/test.qcow2".into(),
                 format: "qcow2".into(),
             },
-            firmware: FirmwareConfig {
-                kind: "bios".into(),
-                secure_boot: false,
-            },
+                firmware: FirmwareConfig {
+                    kind: "bios".into(),
+                    secure_boot: false,
+                },
+                network: NetworkConfig {
+                    mode: "user".into(),
+                    ssh_host_port: None,
+                },
+            }
         }
-    }
 
-    fn temp_registry_path() -> PathBuf {
+        fn temp_registry_path() -> PathBuf {
         std::env::temp_dir().join(format!("vectolith-registry-{}.json", Uuid::new_v4()))
     }
 

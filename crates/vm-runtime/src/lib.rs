@@ -4,7 +4,12 @@ pub mod recovery;
 pub mod startup;
 
 use anyhow::{Context, Result, bail};
-use std::{fs, os::unix::process::CommandExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -49,10 +54,11 @@ impl Runtime {
         pidfile: &Path,
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
-        config.validate_for_initial_backend()?;
-        if !Path::new("/dev/kvm").exists() {
-            bail!("KVM unavailable: /dev/kvm does not exist");
-        }
+            config.validate_for_initial_backend()?;
+            let acceleration = config.hardware.acceleration.as_str();
+            if acceleration == "kvm" && !Path::new("/dev/kvm").exists() {
+                bail!("KVM unavailable: /dev/kvm does not exist; configure acceleration = \"tcg\" to use software emulation");
+            }
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
@@ -86,17 +92,30 @@ impl Runtime {
             config.storage.disk.display()
         );
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
+        let console_log = Self::console_log_path(pidfile);
+        if let Some(parent) = console_log.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let nic = match config.network.mode.as_str() {
+            "none" => "none".to_string(),
+            _ => match config.network.ssh_host_port {
+                Some(port) => format!(
+                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
+                ),
+                None => "user,model=virtio-net-pci".to_string(),
+            },
+        };
         let mut command = Command::new(&self.qemu_binary);
         command
             .arg("-no-user-config")
             .arg("-name")
             .arg(&config.vm.name)
-            .arg("-machine")
-            .arg("q35,accel=kvm")
-            .arg("-display")
-            .arg("none")
-            .arg("-cpu")
-            .arg("host")
+                .arg("-machine")
+                .arg(format!("q35,accel={acceleration}"))
+                .arg("-display")
+                .arg("none")
+                .arg("-cpu")
+                .arg(if acceleration == "kvm" { "host" } else { "max" })
             .arg("-smp")
             .arg(config.hardware.cpus.to_string())
             .arg("-m")
@@ -104,7 +123,15 @@ impl Runtime {
             .arg("-drive")
             .arg(drive)
             .arg("-nic")
+            .arg(&nic)
+            .arg("-serial")
+            .arg(format!("file:{}", console_log.display()))
+            .arg("-monitor")
             .arg("none")
+            .arg("-boot")
+            .arg("order=c")
+            .arg("-rtc")
+            .arg("base=utc")
             .arg("-qmp")
             .arg(&qmp)
             .arg("-daemonize")
@@ -205,6 +232,11 @@ impl Runtime {
             );
         }
         Ok(true)
+    }
+
+    /// Serial console capture for an instance, kept next to its pidfile.
+    pub fn console_log_path(pidfile: &Path) -> PathBuf {
+        pidfile.with_extension("console.log")
     }
 
     pub async fn wait_for_socket(socket: &Path, attempts: usize) -> Result<()> {

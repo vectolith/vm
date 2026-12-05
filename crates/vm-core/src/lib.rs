@@ -14,10 +14,12 @@ use uuid::Uuid;
 pub struct VmConfig {
     pub vm: VmIdentity,
     pub hardware: HardwareConfig,
-    pub storage: StorageConfig,
-    #[serde(default)]
-    pub firmware: FirmwareConfig,
-}
+        pub storage: StorageConfig,
+        #[serde(default)]
+        pub firmware: FirmwareConfig,
+        #[serde(default)]
+        pub network: NetworkConfig,
+    }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmIdentity {
@@ -60,8 +62,32 @@ pub struct StorageConfig {
     pub format: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FirmwareConfig {
+    /// Guest networking. "user" (QEMU SLIRP) needs no host privileges and
+    /// gives outbound connectivity plus optional SSH port forwarding;
+    /// "none" isolates the guest completely.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct NetworkConfig {
+        #[serde(default = "default_network_mode")]
+        pub mode: String,
+        #[serde(default)]
+        pub ssh_host_port: Option<u16>,
+    }
+
+    fn default_network_mode() -> String {
+        "user".into()
+    }
+
+    impl Default for NetworkConfig {
+        fn default() -> Self {
+            Self {
+                mode: default_network_mode(),
+                ssh_host_port: None,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct FirmwareConfig {
     #[serde(default = "default_firmware")]
     pub kind: String,
     #[serde(default)]
@@ -106,8 +132,12 @@ pub enum ConfigError {
     UnsupportedDiskFormat,
     #[error("disk path must be absolute")]
     DiskPathNotAbsolute,
-    #[error("macOS guests require a compliant Apple-hardware backend")]
-    MacosBackendUnavailable,
+        #[error("macOS guests require a compliant Apple-hardware backend")]
+        MacosBackendUnavailable,
+        #[error("unsupported network mode")]
+        UnsupportedNetworkMode,
+        #[error("SSH forwarding requires network mode \"user\"")]
+        SshForwardNeedsUserNetwork,
 }
 
 impl VmConfig {
@@ -121,9 +151,9 @@ impl VmConfig {
         if self.vm.architecture != GuestArchitecture::X86_64 {
             return Err(ConfigError::UnsupportedArchitecture);
         }
-        if self.hardware.acceleration != "kvm" {
-            return Err(ConfigError::UnsupportedAcceleration);
-        }
+            if !matches!(self.hardware.acceleration.as_str(), "kvm" | "tcg") {
+                return Err(ConfigError::UnsupportedAcceleration);
+            }
         if self.hardware.machine != "q35" {
             return Err(ConfigError::UnsupportedMachine);
         }
@@ -133,10 +163,16 @@ impl VmConfig {
         if !self.storage.disk.is_absolute() {
             return Err(ConfigError::DiskPathNotAbsolute);
         }
-        if self.vm.guest_os == GuestOs::Macos {
-            return Err(ConfigError::MacosBackendUnavailable);
-        }
-        Ok(())
+            if self.vm.guest_os == GuestOs::Macos {
+                return Err(ConfigError::MacosBackendUnavailable);
+            }
+            if !matches!(self.network.mode.as_str(), "user" | "none") {
+                return Err(ConfigError::UnsupportedNetworkMode);
+            }
+            if self.network.ssh_host_port.is_some() && self.network.mode != "user" {
+                return Err(ConfigError::SshForwardNeedsUserNetwork);
+            }
+            Ok(())
     }
 }
 
@@ -166,7 +202,46 @@ mod tests {
                 kind: "bios".into(),
                 secure_boot: false,
             },
+            network: NetworkConfig {
+                mode: "user".into(),
+                ssh_host_port: None,
+            },
         }
+    }
+
+    #[test]
+    fn accepts_user_network_with_ssh_forward() {
+        let mut config = sample();
+        config.network.ssh_host_port = Some(2222);
+        assert!(config.validate_for_initial_backend().is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_network_mode() {
+        let mut config = sample();
+        config.network.mode = "bridge".into();
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::UnsupportedNetworkMode)
+        );
+    }
+
+    #[test]
+    fn rejects_ssh_forward_without_user_network() {
+        let mut config = sample();
+        config.network.mode = "none".into();
+        config.network.ssh_host_port = Some(2222);
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::SshForwardNeedsUserNetwork)
+        );
+    }
+
+    #[test]
+    fn accepts_tcg_acceleration() {
+        let mut config = sample();
+        config.hardware.acceleration = "tcg".into();
+        assert!(config.validate_for_initial_backend().is_ok());
     }
 
     #[test]

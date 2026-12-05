@@ -26,6 +26,7 @@ struct ServiceState {
 struct Readiness {
     ready: bool,
     unresolved: usize,
+    acceleration: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +40,7 @@ struct ReadinessResponse {
     status: &'static str,
     service: &'static str,
     unresolved_recovery_items: usize,
+    acceleration: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +86,7 @@ async fn ready(State(state): State<ServiceState>) -> (StatusCode, Json<Readiness
             status,
             service: "vectolith-vm",
             unresolved_recovery_items: state.readiness.unresolved,
+            acceleration: state.readiness.acceleration.clone(),
         }),
     )
 }
@@ -247,6 +250,66 @@ async fn get_operation(
     Ok(Json(operation))
 }
 
+async fn list_instances(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path(external_subject): Path<String>,
+) -> Result<Json<Vec<vm_core::Instance>>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let instances = state
+        .tenancy
+        .list_instances(application_id, tenant.id)
+        .map_err(api_error)?;
+    Ok(Json(instances))
+}
+
+async fn list_operations(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path(external_subject): Path<String>,
+) -> Result<Json<Vec<vm_state::ProvisioningOperation>>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let operations = state
+        .tenancy
+        .list_operations(application_id, tenant.id, None)
+        .map_err(api_error)?;
+    Ok(Json(operations))
+}
+
+async fn list_instance_operations(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, instance_id)): Path<(String, String)>,
+) -> Result<Json<Vec<vm_state::ProvisioningOperation>>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(&instance_id)
+        .map(InstanceId)
+        .map_err(|_| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(ErrorResponse {
+                    error: "instance_not_found",
+                }),
+            )
+        })?;
+    let operations = state
+        .tenancy
+        .list_operations(application_id, tenant.id, Some(parsed))
+        .map_err(api_error)?;
+    Ok(Json(operations))
+}
 fn configured_path(variable: &str, default: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)
@@ -285,23 +348,26 @@ async fn main() -> anyhow::Result<()> {
 
     let registry = Arc::new(Registry::open(registry_path)?);
     let tenancy = Arc::new(TenancyStore::open(tenancy_path)?);
-    let host_capacity = match provisioner::preflight(&data_dir) {
-        Ok(capacity) => Some(capacity),
+    let host_profile = match provisioner::preflight(&data_dir) {
+        Ok(profile) => Some(profile),
         Err(error) => {
             eprintln!("VECTOLITH VM host preflight failed: {error:#}");
             None
         }
     };
     let recovery = reconcile_before_ready(&registry, &tenancy).await?;
-    let unresolved = recovery.unresolved() + usize::from(host_capacity.is_none());
-    let is_ready = recovery.is_ready() && host_capacity.is_some();
+    let unresolved = recovery.unresolved() + usize::from(host_profile.is_none());
+    let is_ready = recovery.is_ready() && host_profile.is_some();
+    let acceleration = host_profile
+        .as_ref()
+        .map(|profile| profile.acceleration.clone());
 
-    if let Some(capacity) = host_capacity.filter(|_| is_ready) {
+    if let Some(profile) = host_profile.filter(|_| is_ready) {
         let worker_tenancy = tenancy.clone();
         let worker_registry = registry.clone();
         let worker_data_dir = data_dir.clone();
         tokio::spawn(async move {
-            provisioner::run(worker_tenancy, worker_registry, worker_data_dir, capacity).await;
+            provisioner::run(worker_tenancy, worker_registry, worker_data_dir, profile).await;
         });
     }
 
@@ -312,6 +378,7 @@ async fn main() -> anyhow::Result<()> {
         readiness: Arc::new(Readiness {
             ready: is_ready,
             unresolved,
+            acceleration: acceleration.clone(),
         }),
         tenancy,
     };
@@ -320,8 +387,20 @@ async fn main() -> anyhow::Result<()> {
         .route("/health/ready", get(ready))
         .route("/v1/instances", post(create_instance))
         .route(
+            "/v1/tenants/{external_subject}/instances",
+            get(list_instances),
+        )
+        .route(
             "/v1/tenants/{external_subject}/instances/{instance_id}",
             get(get_instance),
+        )
+        .route(
+            "/v1/tenants/{external_subject}/instances/{instance_id}/operations",
+            get(list_instance_operations),
+        )
+        .route(
+            "/v1/tenants/{external_subject}/operations",
+            get(list_operations),
         )
         .route(
             "/v1/tenants/{external_subject}/operations/{operation_id}",

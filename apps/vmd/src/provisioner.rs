@@ -1,6 +1,5 @@
 use std::{
     ffi::CString,
-    fs::File,
     os::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::FileTypeExt},
@@ -25,20 +24,41 @@ use vm_storage::{ManagedDiskRoot, create_qcow2_overlay_with_capacity, verify_qco
 const LEASE_SECONDS: u64 = 90;
 const WORKER_POLL: Duration = Duration::from_secs(2);
 
+/// Host resources the daemon can allocate, plus the accelerator it will use.
+pub struct HostProfile {
+    pub capacity: HostCapacityLimits,
+    pub acceleration: String,
+}
+
+/// Pick the accelerator: KVM when the host exposes a usable device node,
+/// otherwise QEMU TCG software emulation, so the service also runs on hosts,
+/// CI runners and containers without nested virtualization.
+fn detect_acceleration() -> anyhow::Result<String> {
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+    {
+        Ok(kvm) => {
+            if !kvm.metadata()?.file_type().is_char_device() {
+                return Ok("tcg".into());
+            }
+            let api_version = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xAE00) };
+            Ok(if api_version == 12 { "kvm" } else { "tcg" }.into())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("tcg".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("VECTOLITH VM cannot open /dev/kvm, using TCG emulation");
+            Ok("tcg".into())
+        }
+        Err(error) => Err(anyhow::anyhow!("cannot probe the KVM device: {error}")),
+    }
+}
+
 /// Verify host prerequisites and create private service directories before
 /// the daemon advertises provisioning readiness.
-pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimits> {
-    let kvm_metadata = std::fs::metadata("/dev/kvm")
-        .map_err(|error| anyhow::anyhow!("KVM device is unavailable: {error}"))?;
-    if !kvm_metadata.file_type().is_char_device() {
-        anyhow::bail!("/dev/kvm is not a character device");
-    }
-    let kvm = File::open("/dev/kvm")
-        .map_err(|error| anyhow::anyhow!("daemon cannot open /dev/kvm: {error}"))?;
-    let kvm_api_version = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xAE00) };
-    if kvm_api_version != 12 {
-        anyhow::bail!("KVM API version is unavailable or unsupported: {kvm_api_version}");
-    }
+pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
+    let acceleration = detect_acceleration()?;
 
     for binary in ["qemu-system-x86_64", "qemu-img"] {
         let output = Command::new(binary)
@@ -81,10 +101,13 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostCapacityLimit
     if vcpus == 0 || memory_mib == 0 || disk_bytes == 0 {
         anyhow::bail!("host reports no allocatable CPU, memory, or disk capacity");
     }
-    Ok(HostCapacityLimits {
-        vcpus,
-        memory_mib,
-        disk_bytes,
+    Ok(HostProfile {
+        capacity: HostCapacityLimits {
+            vcpus,
+            memory_mib,
+            disk_bytes,
+        },
+        acceleration,
     })
 }
 
@@ -92,8 +115,12 @@ pub async fn run(
     tenancy: Arc<TenancyStore>,
     registry: Arc<Registry>,
     data_dir: PathBuf,
-    capacity: HostCapacityLimits,
+    profile: HostProfile,
 ) {
+    let HostProfile {
+        capacity,
+        acceleration,
+    } = profile;
     let worker_id = format!("vmd-{}", std::process::id());
     let disk_root_path = data_dir.join("disks");
     let runtime_root = data_dir.join("runtime");
@@ -130,6 +157,7 @@ pub async fn run(
                     claim.operation.tenant_id,
                     claim.operation.instance_id,
                     capacity,
+                    &acceleration,
                 )
                 .await
                 {
@@ -239,6 +267,7 @@ async fn provision_with_heartbeat(
     tenant_id: vm_core::TenantId,
     instance_id: vm_core::InstanceId,
     capacity: HostCapacityLimits,
+    acceleration: &str,
 ) -> anyhow::Result<()> {
     let work = provision_one(
         tenancy,
@@ -251,6 +280,7 @@ async fn provision_with_heartbeat(
         tenant_id,
         instance_id,
         capacity,
+        acceleration,
     );
     tokio::pin!(work);
     loop {
@@ -371,6 +401,7 @@ async fn provision_one(
     tenant_id: vm_core::TenantId,
     instance_id: vm_core::InstanceId,
     capacity: HostCapacityLimits,
+    acceleration: &str,
 ) -> anyhow::Result<()> {
     tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
@@ -423,7 +454,7 @@ async fn provision_one(
             cpus: instance.spec.resources.vcpus,
             memory_mb,
             machine: "q35".into(),
-            acceleration: "kvm".into(),
+            acceleration: acceleration.to_owned(),
         },
         storage: StorageConfig {
             disk: allocation.overlay_path.clone(),
@@ -432,6 +463,10 @@ async fn provision_one(
         firmware: FirmwareConfig {
             kind: "bios".into(),
             secure_boot: false,
+        },
+        network: vm_core::NetworkConfig {
+            mode: "user".into(),
+            ssh_host_port: None,
         },
     };
     config.validate_for_initial_backend()?;

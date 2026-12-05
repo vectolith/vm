@@ -196,8 +196,17 @@ after a graceful shutdown request until process supervision is implemented.
 ## Project status
 
 This repository is an early development foundation, not a production-ready
-virtualization service. The service daemon now performs startup reconciliation
-and exposes health endpoints, but authenticated tenant APIs, robust ongoing
-daemon supervision, safe shutdown verification, storage lifecycle management,
-network isolation, device policy, firmware/TPM provisioning, resource
-accounting, and integration tests against real guests remain outstanding.
+virtualization service. The service daemon performs startup reconciliation,
+exposes health endpoints, and serves an authenticated tenant API: provisioning,
+instance and operation reads, tenant-scoped API keys and idempotent requests.
+The daemon now runs on KVM hosts and, when `/dev/kvm` is unavailable, on QEMU
+TCG software emulation, so it can be evaluated on ordinary VMs, CI runners and
+containers. The contract is documented in [HTTP API](docs/http-api.md) and
+[openapi.yaml](openapi.yaml), with a dependency-free Python client under
+`examples/python`.
+
+Still outstanding: lifecycle control endpoints (start, stop, delete) on top of
+the existing state machine, robust ongoing daemon supervision, safe shutdown
+verification, storage lifecycle management, network isolation, device policy,
+firmware/TPM provisioning, resource accounting, and integration tests against
+real guests in CI.

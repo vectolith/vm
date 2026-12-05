@@ -1026,6 +1026,80 @@ impl TenancyStore {
         )?)
     }
 
+    /// Lists every instance owned by the tenant, most recently created first.
+    pub fn list_instances(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+    ) -> Result<Vec<Instance>, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare(
+            "SELECT document FROM instances
+             WHERE application_id = ?1 AND tenant_id = ?2
+             ORDER BY rowid DESC",
+        )?;
+        let rows = statement.query_map(
+            params![application_id.to_string(), tenant_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut instances = Vec::new();
+        for row in rows {
+            instances.push(serde_json::from_str(&row?)?);
+        }
+        Ok(instances)
+    }
+
+    /// Lists operations for the tenant, optionally restricted to one instance.
+    pub fn list_operations(
+        &self,
+        application_id: ApplicationId,
+        tenant_id: TenantId,
+        instance_id: Option<InstanceId>,
+    ) -> Result<Vec<ProvisioningOperation>, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut operations = Vec::new();
+        match instance_id {
+            Some(instance_id) => {
+                let mut statement = conn.prepare(
+                    "SELECT document FROM operations
+                     WHERE application_id = ?1 AND tenant_id = ?2 AND instance_id = ?3
+                     ORDER BY rowid DESC",
+                )?;
+                let rows = statement.query_map(
+                    params![
+                        application_id.to_string(),
+                        tenant_id.to_string(),
+                        instance_id.to_string()
+                    ],
+                    |row| row.get::<_, String>(0),
+                )?;
+                for row in rows {
+                    operations.push(serde_json::from_str(&row?)?);
+                }
+            }
+            None => {
+                let mut statement = conn.prepare(
+                    "SELECT document FROM operations
+                     WHERE application_id = ?1 AND tenant_id = ?2
+                     ORDER BY rowid DESC LIMIT 200",
+                )?;
+                let rows = statement.query_map(
+                    params![application_id.to_string(), tenant_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )?;
+                for row in rows {
+                    operations.push(serde_json::from_str(&row?)?);
+                }
+            }
+        }
+        Ok(operations)
+    }
     pub fn get_operation(
         &self,
         application_id: ApplicationId,
