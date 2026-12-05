@@ -1,0 +1,77 @@
+name: Release
+
+# Builds the release binaries, packages them with a checksum manifest, and
+# attaches them to the GitHub Release for the pushed tag.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.91.1
+        with:
+          toolchain: 1.91.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked --workspace --bins
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          name="vectolith-vm-${version}-x86_64-linux"
+          mkdir -p "dist/${name}/bin" "dist/${name}/configs" "dist/${name}/docs"
+          install -m 0755 target/release/vectolith-vm "dist/${name}/bin/"
+          install -m 0755 target/release/vectolith-vmd "dist/${name}/bin/"
+          install -m 0644 configs/*.toml "dist/${name}/configs/"
+          install -m 0644 README.md ARCHITECTURE.md CHANGELOG.md LICENSE SECURITY.md "dist/${name}/"
+          install -m 0644 docs/*.md "dist/${name}/docs/"
+          install -m 0644 openapi.yaml "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          ( cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256" )
+          cat "dist/${name}.tar.gz.sha256"
+
+      - name: Verify the packaged binaries run
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          name="vectolith-vm-${version}-x86_64-linux"
+          mkdir -p /tmp/unpack && tar -C /tmp/unpack -xzf "dist/${name}.tar.gz"
+          /tmp/unpack/${name}/bin/vectolith-vm --version
+
+      - name: Attach assets to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          name="vectolith-vm-${version}-x86_64-linux"
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "VECTOLITH VM ${GITHUB_REF_NAME}" \
+              --generate-notes \
+              --verify-tag
+          fi
+          gh release upload "${GITHUB_REF_NAME}" \
+            "dist/${name}.tar.gz" \
+            "dist/${name}.tar.gz.sha256" \
+            --clobber
