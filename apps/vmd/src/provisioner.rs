@@ -465,7 +465,13 @@ async fn provision_one(
         );
     }
 
-    let config = build_vm_config(&instance, acceleration, allocation.overlay_path.clone())?;
+    let ssh_host_port = tenancy.allocate_ssh_port(instance_id)?;
+    let config = build_vm_config(
+        &instance,
+        acceleration,
+        allocation.overlay_path.clone(),
+        Some(ssh_host_port),
+    )?;
 
     let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
     let pidfile = runtime_root.join(format!("{instance_id}.pid"));
@@ -547,6 +553,7 @@ fn build_vm_config(
     instance: &vm_core::Instance,
     acceleration: &str,
     disk: PathBuf,
+    ssh_host_port: Option<u16>,
 ) -> anyhow::Result<VmConfig> {
     let memory_mb = u32::try_from(instance.spec.resources.memory_mib)
         .map_err(|_| anyhow::anyhow!("requested memory exceeds backend limit"))?;
@@ -581,7 +588,7 @@ fn build_vm_config(
         },
         network: vm_core::NetworkConfig {
             mode: "user".into(),
-            ssh_host_port: None,
+            ssh_host_port,
         },
         cloud_init: vm_core::CloudInitConfig {
             enabled: !instance.spec.ssh_authorized_keys.is_empty(),
@@ -705,7 +712,13 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         instance.spec.resources.disk_capacity_bytes,
         *capacity,
     )?;
-    let config = build_vm_config(&instance, acceleration, allocation.overlay_path.clone())?;
+    let ssh_host_port = tenancy.allocate_ssh_port(*instance_id)?;
+    let config = build_vm_config(
+        &instance,
+        acceleration,
+        allocation.overlay_path.clone(),
+        Some(ssh_host_port),
+    )?;
     let qmp_socket = context.qmp_socket();
     let pidfile = context.pidfile();
     tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Starting)?;

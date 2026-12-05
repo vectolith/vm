@@ -455,6 +455,7 @@ impl TenancyStore {
             },
             spec,
             state: InstanceState::Provisioning,
+            ssh_host_port: None,
             created_at_unix: now,
             updated_at_unix: now,
         };
@@ -1029,6 +1030,52 @@ impl TenancyStore {
             return Err(TenancyStoreError::Disabled);
         }
         Ok(())
+    }
+
+    /// Assigns a stable host port for this instance's SSH forward the first
+    /// time it is needed and returns it. Ports come from a fixed private range
+    /// and are never reused while another live instance still holds them.
+    pub fn allocate_ssh_port(&self, instance_id: InstanceId) -> Result<u16, TenancyStoreError> {
+        const PORT_BASE: u16 = 2300;
+        const PORT_COUNT: u16 = 100;
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement = conn.prepare("SELECT id, document FROM instances")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut used = std::collections::BTreeSet::new();
+        let mut own: Option<Instance> = None;
+        for row in rows {
+            let (id, document) = row?;
+            let instance: Instance = serde_json::from_str(&document)?;
+            if instance.state == InstanceState::Deleted {
+                continue;
+            }
+            if let Some(port) = instance.ssh_host_port {
+                used.insert(port);
+            }
+            if id == instance_id.to_string() {
+                own = Some(instance);
+            }
+        }
+        let mut instance = own.ok_or(TenancyStoreError::NotFound)?;
+        if let Some(port) = instance.ssh_host_port {
+            return Ok(port);
+        }
+        let port = (PORT_BASE..PORT_BASE + PORT_COUNT)
+            .find(|port| !used.contains(port))
+            .ok_or_else(|| {
+                TenancyStoreError::Validation("no free SSH port in the private range".to_owned())
+            })?;
+        instance.ssh_host_port = Some(port);
+        conn.execute(
+            "UPDATE instances SET document = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&instance)?, instance_id.to_string()],
+        )?;
+        Ok(port)
     }
 
     pub fn get_instance(

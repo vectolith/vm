@@ -154,6 +154,10 @@ pub struct Instance {
     pub ownership: InstanceOwnership,
     pub spec: InstanceSpec,
     pub state: InstanceState,
+    /// Host port forwarded to the guest's SSH service, assigned once on the
+    /// first provision or start and kept stable for the life of the instance.
+    #[serde(default)]
+    pub ssh_host_port: Option<u16>,
     pub created_at_unix: u64,
     pub updated_at_unix: u64,
 }
