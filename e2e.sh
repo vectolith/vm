@@ -89,6 +89,9 @@ done
 SHELL_CGROUP="$VECTOLITH_VM_CGROUP_ROOT/e2e-shell"
 sudo mkdir -p "$SHELL_CGROUP"
 sudo chown "$(id -u):$(id -g)" "$SHELL_CGROUP"
+# Delegated migration needs write access to the *source* cgroup's control files
+# too, and chowning the directory does not touch files that already exist.
+sudo chown "$(id -u):$(id -g)" "$SHELL_CGROUP"/cgroup.procs "$SHELL_CGROUP"/cgroup.threads 2>/dev/null || true
 relative_leaf="${SHELL_CGROUP#/sys/fs/cgroup}"
 relative_leaf="${relative_leaf#/}"
 if ! grep -qx "0::/${relative_leaf}" /proc/self/cgroup; then
