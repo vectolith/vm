@@ -13,7 +13,7 @@ use vm_core::{
     InstanceState, ManagedImage, OperationId, Tenant, TenantId, WorkloadId, WorkloadIdentity,
 };
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 12;
 
 #[derive(Debug, Error)]
 pub enum TenancyStoreError {
@@ -43,6 +43,8 @@ pub enum TenancyStoreError {
     RuntimeAlreadyBound,
     #[error("instance already has a different runtime VM binding")]
     RuntimeBindingConflict,
+    #[error("instance already has a different cgroup binding")]
+    CgroupBindingConflict,
     #[error("application credential is invalid or revoked")]
     InvalidCredential,
     #[error("application is disabled")]
@@ -134,6 +136,21 @@ pub struct CapacityReservation {
     pub disk_bytes: u64,
     pub compute_active: bool,
     pub disk_active: bool,
+}
+
+/// Durable identity and enforced limits for an instance's delegated cgroup v2 group.
+/// The relative path is always the canonical instance UUID; root_path is the
+/// canonical service-owned delegated subtree selected by the host operator.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CgroupBinding {
+    pub instance_id: InstanceId,
+    pub root_path: std::path::PathBuf,
+    pub relative_path: String,
+    pub memory_max_bytes: u64,
+    pub cpu_quota_micros: u64,
+    pub cpu_period_micros: u64,
+    pub pids_max: u64,
+    pub created_at_unix: u64,
 }
 
 /// Durable journal entry for one instance's writable guest disk.
@@ -746,6 +763,71 @@ impl TenancyStore {
             "UPDATE instance_capacity_reservations SET disk_active = 0 WHERE instance_id = ?1 AND disk_active = 1",
             [instance_id.to_string()],
         )?;
+        Ok(changed == 1)
+    }
+
+    /// Release compute capacity only while the caller owns the live operation
+    /// lease for this instance. This prevents an expired worker from reclaiming
+    /// capacity after another worker has taken over recovery.
+    pub fn release_compute_capacity_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        self.release_capacity_claim(operation_id, worker_id, instance_id, true)
+    }
+
+    /// Release disk capacity only while the caller owns the live operation
+    /// lease for this instance and has independently verified the overlay gone.
+    pub fn release_disk_capacity_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        self.release_capacity_claim(operation_id, worker_id, instance_id, false)
+    }
+
+    fn release_capacity_claim(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+        compute: bool,
+    ) -> Result<bool, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running' AND lease_owner = ?3
+             AND lease_expires_at_unix > ?4)",
+            params![
+                operation_id.to_string(),
+                instance_id.to_string(),
+                worker_id,
+                to_sql_u64(now_unix())
+            ],
+            |row| row.get(0),
+        )?;
+        if !owned {
+            return Err(TenancyStoreError::OperationClaimLost);
+        }
+        let sql = if compute {
+            "UPDATE instance_capacity_reservations SET compute_active = 0
+             WHERE instance_id = ?1 AND compute_active = 1"
+        } else {
+            "UPDATE instance_capacity_reservations SET disk_active = 0
+             WHERE instance_id = ?1 AND disk_active = 1"
+        };
+        let changed = tx.execute(sql, [instance_id.to_string()])?;
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2245,6 +2327,184 @@ impl TenancyStore {
         Ok(result)
     }
 
+    /// Persist the cgroup identity under the active provisioning lease before
+    /// QEMU is launched. A binding is immutable once written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_instance_cgroup(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+        root_path: std::path::PathBuf,
+        memory_max_bytes: u64,
+        cpu_quota_micros: u64,
+        cpu_period_micros: u64,
+        pids_max: u64,
+    ) -> Result<CgroupBinding, TenancyStoreError> {
+        if worker_id.trim().is_empty()
+            || worker_id.len() > 128
+            || !root_path.is_absolute()
+            || memory_max_bytes == 0
+            || cpu_quota_micros == 0
+            || cpu_period_micros == 0
+            || pids_max == 0
+            || cpu_quota_micros > cpu_period_micros.saturating_mul(1024)
+        {
+            return Err(TenancyStoreError::Validation(
+                "invalid cgroup binding identity or limits".into(),
+            ));
+        }
+        let root_path = root_path.canonicalize().map_err(|error| {
+            TenancyStoreError::Validation(format!("invalid cgroup root: {error}"))
+        })?;
+        let root_path_text = root_path
+            .to_str()
+            .ok_or_else(|| {
+                TenancyStoreError::Validation("cgroup root path must be valid UTF-8".into())
+            })?
+            .to_owned();
+        let relative_path = instance_id.to_string();
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let valid_claim: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND kind = 'provision_instance' AND status = 'running' AND lease_owner = ?3
+             AND lease_expires_at_unix > ?4)",
+            params![
+                operation_id.to_string(),
+                instance_id.to_string(),
+                worker_id,
+                to_sql_u64(now)
+            ],
+            |row| row.get(0),
+        )?;
+        if !valid_claim {
+            return Err(TenancyStoreError::OperationClaimLost);
+        }
+        let binding = CgroupBinding {
+            instance_id,
+            root_path,
+            relative_path,
+            memory_max_bytes,
+            cpu_quota_micros,
+            cpu_period_micros,
+            pids_max,
+            created_at_unix: now,
+        };
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT document FROM instance_cgroup_bindings WHERE instance_id = ?1",
+                [instance_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(document) = existing {
+            let existing: CgroupBinding = serde_json::from_str(&document)?;
+            if existing.root_path != binding.root_path
+                || existing.relative_path != binding.relative_path
+                || existing.memory_max_bytes != binding.memory_max_bytes
+                || existing.cpu_quota_micros != binding.cpu_quota_micros
+                || existing.cpu_period_micros != binding.cpu_period_micros
+                || existing.pids_max != binding.pids_max
+            {
+                return Err(TenancyStoreError::CgroupBindingConflict);
+            }
+            tx.commit()?;
+            return Ok(existing);
+        }
+        tx.execute(
+            "INSERT INTO instance_cgroup_bindings (instance_id, root_path, relative_path, document)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                instance_id.to_string(),
+                root_path_text,
+                binding.relative_path,
+                serde_json::to_string(&binding)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(binding)
+    }
+
+    pub fn get_instance_cgroup(
+        &self,
+        instance_id: InstanceId,
+    ) -> Result<CgroupBinding, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let document: Option<String> = conn
+            .query_row(
+                "SELECT document FROM instance_cgroup_bindings WHERE instance_id = ?1",
+                [instance_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(
+            &document.ok_or(TenancyStoreError::NotFound)?,
+        )?)
+    }
+
+    /// Remove a cgroup binding only while the current provisioning worker
+    /// still owns the operation lease. Callers must first prove the cgroup is
+    /// absent or safely removed from the host; this method only updates metadata.
+    pub fn remove_instance_cgroup_binding(
+        &self,
+        operation_id: OperationId,
+        worker_id: &str,
+        instance_id: InstanceId,
+    ) -> Result<bool, TenancyStoreError> {
+        if worker_id.trim().is_empty() || worker_id.len() > 128 {
+            return Err(TenancyStoreError::InvalidOperationLease);
+        }
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now_unix();
+        let valid_claim: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = ?1 AND instance_id = ?2
+             AND status = 'running' AND lease_owner = ?3 AND lease_expires_at_unix > ?4)",
+            params![
+                operation_id.to_string(),
+                instance_id.to_string(),
+                worker_id,
+                to_sql_u64(now)
+            ],
+            |row| row.get(0),
+        )?;
+        if !valid_claim {
+            return Err(TenancyStoreError::OperationClaimLost);
+        }
+        let changed = tx.execute(
+            "DELETE FROM instance_cgroup_bindings WHERE instance_id = ?1",
+            [instance_id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
+    pub fn list_instance_cgroups(&self) -> Result<Vec<CgroupBinding>, TenancyStoreError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| TenancyStoreError::LockPoisoned)?;
+        let mut statement =
+            conn.prepare("SELECT document FROM instance_cgroup_bindings ORDER BY instance_id")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut bindings = Vec::new();
+        for row in rows {
+            bindings.push(serde_json::from_str(&row?)?);
+        }
+        Ok(bindings)
+    }
+
     pub fn authorize_workload(
         &self,
         application_id: ApplicationId,
@@ -2485,6 +2745,47 @@ fn migrate(connection: &Connection) -> Result<(), TenancyStoreError> {
                 )?;
         }
         tx.execute_batch("PRAGMA user_version = 10;")?;
+        tx.commit()?;
+    }
+
+    if version < 11 {
+        connection.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE instance_cgroup_bindings (
+                instance_id TEXT PRIMARY KEY NOT NULL REFERENCES instances(id),
+                root_path TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                document TEXT NOT NULL
+             );
+             CREATE INDEX instance_cgroup_root_idx ON instance_cgroup_bindings(root_path);
+             PRAGMA user_version = 11;
+             COMMIT;",
+        )?;
+    }
+
+    if version < 12 {
+        let tx = connection.unchecked_transaction()?;
+        let would_overflow: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM instance_capacity_reservations
+                WHERE compute_active = 1 AND memory_mib > ?1
+             )",
+            [i64::MAX - 256],
+            |row| row.get(0),
+        )?;
+        if would_overflow {
+            return Err(TenancyStoreError::Validation(
+                "schema v12 memory overhead migration would overflow a stored capacity reservation"
+                    .into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE instance_capacity_reservations
+             SET memory_mib = memory_mib + 256
+             WHERE compute_active = 1",
+            [],
+        )?;
+        tx.pragma_update(None, "user_version", 12)?;
         tx.commit()?;
     }
 
@@ -2860,6 +3161,65 @@ mod tests {
         assert!(second_reservation.compute_active);
         assert!(store.release_disk_capacity(first.id).unwrap());
         assert!(!store.release_disk_capacity(first.id).unwrap());
+    }
+
+    #[test]
+    fn capacity_release_requires_current_operation_lease() {
+        let (store, app, tenant) = setup();
+        let instance = store
+            .create_instance(app.id, tenant.id, "capacity-lease", spec())
+            .unwrap();
+        store
+            .reserve_instance_capacity(
+                instance.id,
+                2,
+                2048,
+                10_000,
+                HostCapacityLimits {
+                    vcpus: 4,
+                    memory_mib: 4096,
+                    disk_bytes: 20_000,
+                },
+            )
+            .unwrap();
+        let claim = store
+            .claim_next_operation("capacity-owner", 60)
+            .unwrap()
+            .unwrap();
+
+        assert!(matches!(
+            store.release_compute_capacity_claim(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(matches!(
+            store.release_disk_capacity_claim(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute(
+                "UPDATE operations SET lease_expires_at_unix = 0 WHERE id = ?1",
+                [claim.operation.id.to_string()],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            store.release_compute_capacity_claim(claim.operation.id, "capacity-owner", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(matches!(
+            store.release_disk_capacity_claim(claim.operation.id, "capacity-owner", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+
+        let conn = store.connection.lock().unwrap();
+        let (compute_active, disk_active): (bool, bool) = conn.query_row(
+            "SELECT compute_active, disk_active FROM instance_capacity_reservations WHERE instance_id = ?1",
+            [instance.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert!(compute_active && disk_active);
     }
 
     #[test]
@@ -3326,6 +3686,79 @@ mod tests {
             store.bind_runtime(app.id, tenant.id, second.id, "runtime-shared"),
             Err(TenancyStoreError::RuntimeAlreadyBound)
         ));
+    }
+
+    #[test]
+    fn cgroup_bindings_are_durable_and_require_the_current_provisioning_lease() {
+        let (store, app, tenant) = setup();
+        let instance = store
+            .create_instance(app.id, tenant.id, "cgroup-binding", spec())
+            .unwrap();
+        let claim = store
+            .claim_next_operation("cgroup-worker", 60)
+            .unwrap()
+            .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("vectolith-cgroup-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(matches!(
+            store.bind_instance_cgroup(
+                claim.operation.id,
+                "intruder",
+                instance.id,
+                root.clone(),
+                2 * 1024 * 1024,
+                100_000,
+                100_000,
+                128
+            ),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        let binding = store
+            .bind_instance_cgroup(
+                claim.operation.id,
+                "cgroup-worker",
+                instance.id,
+                root.clone(),
+                2 * 1024 * 1024,
+                200_000,
+                100_000,
+                128,
+            )
+            .unwrap();
+        assert_eq!(binding.relative_path, instance.id.to_string());
+        assert_eq!(store.get_instance_cgroup(instance.id).unwrap(), binding);
+        assert_eq!(
+            store.list_instance_cgroups().unwrap(),
+            vec![binding.clone()]
+        );
+        assert!(matches!(
+            store.bind_instance_cgroup(
+                claim.operation.id,
+                "cgroup-worker",
+                instance.id,
+                root.clone(),
+                4 * 1024 * 1024,
+                200_000,
+                100_000,
+                128
+            ),
+            Err(TenancyStoreError::CgroupBindingConflict)
+        ));
+        assert!(matches!(
+            store.remove_instance_cgroup_binding(claim.operation.id, "intruder", instance.id),
+            Err(TenancyStoreError::OperationClaimLost)
+        ));
+        assert!(
+            store
+                .remove_instance_cgroup_binding(claim.operation.id, "cgroup-worker", instance.id,)
+                .unwrap()
+        );
+        assert!(matches!(
+            store.get_instance_cgroup(instance.id),
+            Err(TenancyStoreError::NotFound)
+        ));
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

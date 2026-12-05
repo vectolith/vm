@@ -17,11 +17,11 @@ integration contracts. Integrators should not need direct access to QEMU,
 QMP, host paths, or privileged host operations.
 
 The native CLI is an administrative and development client, not the product
-boundary. The intended integration surface includes a versioned HTTP API,
-language-specific SDKs, execution interfaces, and asynchronous events. The
-initial execution backend is Linux KVM/QEMU. The first HTTP daemon provides
-startup-gated liveness and readiness endpoints; tenant API routes are not yet
-implemented.
+boundary. The integration surface is a versioned HTTP API, with language-specific
+SDKs, execution interfaces, and asynchronous events planned. The initial
+execution backend is Linux KVM/QEMU. The daemon exposes startup-gated health
+endpoints and authenticated, tenant-scoped instance provisioning and read routes.
+Provisioning is asynchronous and reports durable operation state.
 
 Application credential storage and security assumptions are documented in [Application authentication](docs/application-authentication.md).
 

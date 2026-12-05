@@ -7,6 +7,17 @@ everything below is under Unreleased.
 ## Unreleased
 
 ### Added
+- cgroup v2 enforcement for provisioned instances: preflight requires a
+  delegated `VECTOLITH_VM_CGROUP_ROOT` with cpu, memory and pids controllers,
+  each instance gets a UUID-named cgroup with CPU quota, memory ceiling and
+  process limit, QEMU is launched into that cgroup before exec, and membership
+  is verified before provisioning commits. Durable cgroup identity is stored in
+  tenancy schema v11 and re-verified on recovery; startup fails closed when a
+  binding, cgroup or limit no longer matches.
+- Per-instance `memory.events` (OOM and OOM-kill) and `cpu.stat` usage and
+  throttling counters.
+- Lease-guarded capacity release: compute and disk reservations are only
+  reclaimed by the worker that still owns the live operation lease.
 - `ubuntu-tcg-devbox.sh`: local Ubuntu 24.04 dev box on QEMU TCG, no KVM or
   cloud account required. Subcommands: deps, preflight, prepare, start [--wait],
   verify, stop, status, ssh, logs, snapshot, new-overlay, discard-overlay,
@@ -23,7 +34,8 @@ everything below is under Unreleased.
   declared dependencies, and `vm-state` passed `u64` values to rusqlite
   parameters that require `i64`.
 - `operations` and `disk_allocations` tables were missing timestamp columns
-  that the read paths expected; schema version is now 10.
+  that the read paths expected; schema version is now 12 (v10 timestamp column,
+  v11 cgroup bindings, v12 QEMU host-memory overhead on active reservations).
 - cgroup limits accepted zero-sized CPU, memory and disk requests; each limit
   now has a documented floor.
 - `disk_setup` used `table` instead of the cloud-init `table_type` key, which

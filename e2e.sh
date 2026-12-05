@@ -13,6 +13,11 @@ rm -rf "$DATA"; mkdir -p "$DATA"
 export VECTOLITH_VM_DATA_DIR="$DATA"
 export VECTOLITH_VM_LISTEN=127.0.0.1:$PORT
 
+# The daemon enforces resource limits through a service-owned delegated cgroup
+# v2 subtree and refuses to start without one.
+: "${VECTOLITH_VM_CGROUP_ROOT:?set VECTOLITH_VM_CGROUP_ROOT to a delegated cgroup v2 subtree with cpu, memory and pids controllers enabled}"
+export VECTOLITH_VM_CGROUP_ROOT
+
 step "register application"
 APP=$($BIN register-application --name e2e --external-key e2e-run --data-dir "$DATA" 2>&1 | tail -1)
 echo "app=$APP"

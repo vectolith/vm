@@ -1,3 +1,4 @@
+use anyhow::Context;
 use std::{
     ffi::CString,
     os::{
@@ -14,7 +15,10 @@ use vm_core::{
     FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, InstanceState, StorageConfig,
     VmConfig, VmIdentity,
 };
-use vm_runtime::Runtime;
+use vm_runtime::{
+    Runtime,
+    cgroup::{CgroupLimits, InstanceCgroup, validate_delegated_root},
+};
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
     TenancyStoreError, VmStatus,
@@ -59,6 +63,13 @@ fn detect_acceleration() -> anyhow::Result<String> {
 /// the daemon advertises provisioning readiness.
 pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
     let acceleration = detect_acceleration()?;
+    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT must point to a delegated cgroup v2 subtree")
+        })?;
+    validate_delegated_root(&cgroup_root)
+        .context("validating delegated cgroup v2 resource controllers")?;
 
     for binary in ["qemu-system-x86_64", "qemu-img"] {
         let output = Command::new(binary)
@@ -227,8 +238,18 @@ pub async fn run(
                             (None, Ok(true)) => false,
                         }
                     };
+                    let mut cgroup_cleanup_verified = false;
                     if runtime_stopped {
-                        let _ = tenancy.release_compute_capacity(claim.operation.instance_id);
+                        if let Err(release_error) = tenancy.release_compute_capacity_claim(
+                            claim.operation.id,
+                            &worker_id,
+                            claim.operation.instance_id,
+                        ) {
+                            eprintln!(
+                                "VECTOLITH VM could not release compute capacity for {}: {release_error}",
+                                claim.operation.instance_id
+                            );
+                        }
                         let was_active = runtime_record.as_ref().is_some_and(|record| {
                             matches!(
                                 record.status,
@@ -242,6 +263,68 @@ pub async fn run(
                                 Some(error.to_string()),
                             );
                         }
+                        if let Some(root) =
+                            std::env::var_os("VECTOLITH_VM_CGROUP_ROOT").map(PathBuf::from)
+                        {
+                            match InstanceCgroup::open_existing(
+                                &root,
+                                &claim.operation.instance_id.to_string(),
+                            ) {
+                                Ok(cgroup) => match cgroup.remove() {
+                                    Ok(()) => {
+                                        match tenancy.remove_instance_cgroup_binding(
+                                            claim.operation.id,
+                                            &worker_id,
+                                            claim.operation.instance_id,
+                                        ) {
+                                            Ok(_) => cgroup_cleanup_verified = true,
+                                            Err(binding_error) => eprintln!(
+                                                "VECTOLITH VM removed cgroup but could not clear its durable binding {}: {binding_error}",
+                                                claim.operation.instance_id
+                                            ),
+                                        }
+                                    }
+                                    Err(cleanup_error) => eprintln!(
+                                        "VECTOLITH VM could not remove empty instance cgroup {}: {cleanup_error:#}",
+                                        claim.operation.instance_id
+                                    ),
+                                },
+                                Err(error)
+                                    if error.downcast_ref::<std::io::Error>().is_some_and(
+                                        |io| io.kind() == std::io::ErrorKind::NotFound,
+                                    ) =>
+                                {
+                                    match tenancy.remove_instance_cgroup_binding(
+                                        claim.operation.id,
+                                        &worker_id,
+                                        claim.operation.instance_id,
+                                    ) {
+                                        Ok(_) => cgroup_cleanup_verified = true,
+                                        Err(binding_error) => eprintln!(
+                                            "VECTOLITH VM found no cgroup but could not clear its durable binding {}: {binding_error}",
+                                            claim.operation.instance_id
+                                        ),
+                                    }
+                                }
+                                Err(error) => eprintln!(
+                                    "VECTOLITH VM could not safely inspect instance cgroup {}: {error:#}",
+                                    claim.operation.instance_id
+                                ),
+                            }
+                        }
+                    }
+                    if runtime_stopped
+                        && cgroup_cleanup_verified
+                        && let Err(release_error) = tenancy.release_compute_capacity_claim(
+                            claim.operation.id,
+                            &worker_id,
+                            claim.operation.instance_id,
+                        )
+                    {
+                        eprintln!(
+                            "VECTOLITH VM retained compute capacity for {} because lease-guarded release failed: {release_error}",
+                            claim.operation.instance_id
+                        );
                     }
                     let release_disk = match tenancy
                         .get_disk_allocation(claim.operation.instance_id)
@@ -266,8 +349,19 @@ pub async fn run(
                         Err(TenancyStoreError::NotFound) => true,
                         Err(_) => false,
                     };
-                    if release_disk {
-                        let _ = tenancy.release_disk_capacity(claim.operation.instance_id);
+                    if runtime_stopped
+                        && cgroup_cleanup_verified
+                        && release_disk
+                        && let Err(release_error) = tenancy.release_disk_capacity_claim(
+                            claim.operation.id,
+                            &worker_id,
+                            claim.operation.instance_id,
+                        )
+                    {
+                        eprintln!(
+                            "VECTOLITH VM retained disk capacity for {} because lease-guarded release failed: {release_error}",
+                            claim.operation.instance_id
+                        );
                     }
                     let _ = tenancy.complete_operation_claim(
                         claim.operation.id,
@@ -438,10 +532,22 @@ async fn provision_one(
     tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
+    // QEMU itself consumes host memory in addition to guest RAM. Reserve
+    // and enforce a fixed 256 MiB per-instance overhead so the cgroup ceiling
+    // does not equal guest RAM and immediately OOM the emulator.
+    const QEMU_MEMORY_OVERHEAD_MIB: u64 = 256;
+    let host_memory_reservation_mib = instance
+        .spec
+        .resources
+        .memory_mib
+        .checked_add(QEMU_MEMORY_OVERHEAD_MIB)
+        .ok_or_else(|| {
+            anyhow::anyhow!("guest memory plus QEMU overhead overflows host reservation")
+        })?;
     tenancy.reserve_instance_capacity(
         instance_id,
         instance.spec.resources.vcpus,
-        instance.spec.resources.memory_mib,
+        host_memory_reservation_mib,
         instance.spec.resources.disk_capacity_bytes,
         capacity,
     )?;
@@ -517,17 +623,59 @@ async fn provision_one(
             registry.register(config.clone(), qmp_socket.clone(), pidfile.clone())?;
         }
     }
+    let cgroup_root = std::env::var_os("VECTOLITH_VM_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("VECTOLITH_VM_CGROUP_ROOT is not configured"))?;
+    let cgroup_root = validate_delegated_root(&cgroup_root)?;
+    let memory_max_bytes = host_memory_reservation_mib
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| {
+            anyhow::anyhow!("guest memory plus QEMU overhead overflows cgroup byte limit")
+        })?;
+    let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
+        .checked_mul(100_000)
+        .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
+    let cgroup_limits = CgroupLimits {
+        memory_max_bytes,
+        cpu_quota_micros,
+        cpu_period_micros: 100_000,
+        pids_max: 4096,
+    };
+    let instance_cgroup =
+        InstanceCgroup::create(&cgroup_root, &instance_id.to_string(), cgroup_limits)?;
+    tenancy.bind_instance_cgroup(
+        operation_id,
+        worker_id,
+        instance_id,
+        cgroup_root.clone(),
+        cgroup_limits.memory_max_bytes,
+        cgroup_limits.cpu_quota_micros,
+        cgroup_limits.cpu_period_micros,
+        cgroup_limits.pids_max,
+    )?;
+
     tenancy.validate_operation_claim(operation_id, worker_id, instance_id)?;
     registry.transition(instance_id.0, VmStatus::Starting, None)?;
 
     let start_config = config.clone();
     let start_qmp = qmp_socket.clone();
     let start_pid = pidfile.clone();
+    let start_cgroup = instance_cgroup.clone();
     tokio::task::spawn_blocking(move || {
-        Runtime::default().start(&start_config, &start_qmp, &start_pid)
+        Runtime::default().start_with_cgroup(&start_config, &start_qmp, &start_pid, &start_cgroup)
     })
     .await??;
     Runtime::wait_for_socket(&qmp_socket, 100).await?;
+    if !Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("QEMU process identity could not be verified after startup");
+    }
+    let qemu_pid: u32 = std::fs::read_to_string(&pidfile)?
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("QEMU pidfile contains an invalid process ID"))?;
+    if !instance_cgroup.contains_pid(qemu_pid)? {
+        anyhow::bail!("QEMU process is not attached to its instance cgroup");
+    }
     let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
     let guest_status = status
         .pointer("/return/status")

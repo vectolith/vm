@@ -1,8 +1,8 @@
 pub mod tenancy_store;
 pub use tenancy_store::{
-    CapacityReservation, DiskAllocation, DiskAllocationStatus, HostCapacityLimits, OperationClaim,
-    OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError,
-    sha256_file,
+    CapacityReservation, CgroupBinding, DiskAllocation, DiskAllocationStatus, HostCapacityLimits,
+    OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore,
+    TenancyStoreError, sha256_file,
 };
 pub use vm_core::ManagedImage;
 

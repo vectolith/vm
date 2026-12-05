@@ -9,7 +9,7 @@ The daemon performs these steps in order:
 
 1. Resolve the data directory and state-file paths.
 2. Open the legacy runtime registry and SQLite tenancy store.
-3. Preflight the KVM device and API version, QEMU system binary, qemu-img binary, private disk/runtime directories, and host CPU/memory/disk capacity.
+3. Preflight the KVM device and API version, QEMU system binary, qemu-img binary, private disk/runtime directories, delegated cgroup v2 controllers, and host CPU/memory/disk capacity.
 4. Run `vm_runtime::startup::reconcile_before_ready`.
 5. Construct the authenticated tenant API.
 6. Start the provisioning worker only when host preflight and startup reconciliation are clear.
@@ -32,6 +32,7 @@ recovery controller.
 | `VECTOLITH_VM_REGISTRY` | `$VECTOLITH_VM_DATA_DIR/registry.json` | Runtime VM registry |
 | `VECTOLITH_VM_DATABASE` | `$VECTOLITH_VM_DATA_DIR/tenancy.sqlite3` | Tenant and logical-instance database |
 | `VECTOLITH_VM_LISTEN` | `127.0.0.1:8080` | HTTP listen address |
+| `VECTOLITH_VM_CGROUP_ROOT` | Required; no default | Service-owned delegated cgroup v2 subtree with cpu, memory, and pids controllers enabled |
 
 The data directory itself must be an absolute directory owned by the daemon
 effective user with no group/other permissions; the daemon refuses an unsafe
@@ -69,7 +70,7 @@ background provisioning worker. The worker claims durable operations with an
 exclusive lease, renews the lease while provisioning, resolves the managed
 image reference, reserves a tenant instance disk, creates or safely adopts a
 QCOW2 overlay only after backing-chain and capacity verification, starts QEMU
-through the runtime layer, and verifies QMP guest status. It atomically commits
+through the runtime layer inside a per-instance cgroup v2 subtree, applies CPU, memory, and process-count limits, and verifies QMP guest status. It atomically commits
 the runtime binding, Ready logical-instance state, and operation success in
 one SQLite transaction. The final commit rechecks that the application and
 tenant remain enabled and that the worker still owns the unexpired lease.
@@ -82,7 +83,7 @@ This is the first executable provisioning path, not a production acceptance
 claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
 firmware, and uses durable aggregate CPU/memory/virtual-disk admission
 reservations derived from a startup host-capacity snapshot. Those reservations
-are not cgroup enforcement and are not yet cgroup/container-aware. The daemon does not yet implement guest-agent readiness, workload
+are admission controls; runtime enforcement is applied separately through the delegated cgroup v2 hierarchy. The worker configures a memory ceiling matching the requested memory, a CPU quota matching the requested vCPU count, and a fixed 4096-process ceiling. Existing cgroups are reused only when empty; populated cgroups are not reconfigured. The daemon does not yet implement cgroup lifecycle cleanup on instance deletion, I/O throttling, guest-agent readiness, workload
 execution/isolation, managed networking, deletion/cleanup, event delivery,
 credential issuance, dynamic readiness transitions, or public-network
 TLS/rate limiting. The initial QEMU launch explicitly disables guest NICs.
@@ -104,3 +105,5 @@ The endpoint rejects missing or invalid credentials, empty subject/idempotency v
 - `GET /v1/tenants/{external_subject}/operations/{operation_id}` applies the same application and tenant scope before returning the durable operation.
 
 Both endpoints require `x-api-key`. Unknown identifiers and cross-tenant access are reported as not found, avoiding disclosure of records outside the authenticated application. UUIDs are required for instance and operation identifiers.
+
+Cgroup identity is persisted in tenancy schema v11 before QEMU is launched. The database stores the canonical delegated root and instance UUID relative path together with the enforced memory, CPU, and PID limits. The binding is immutable and lease-owned. This enables deterministic recovery checks; it does not itself prove that the kernel cgroup exists or that QEMU is still attached. Instances created before this migration have no cgroup binding and must be treated as legacy/unverified until explicitly reconciled.
