@@ -101,10 +101,12 @@ treated as a hard inconsistency rather than silently recreated.
 
 The daemon now requires `VECTOLITH_VM_CGROUP_ROOT` to identify a service-owned
 delegated cgroup v2 subtree. Preflight validates that cpu, memory, and pids
-controllers are available and enabled before readiness can be established.
-Each provisioned instance receives a deterministic UUID-named cgroup with a
-memory ceiling equal to its requested memory, a CPU quota equal to its
-requested vCPU count, a 100 ms quota period, and a 4096-process ceiling.
+controllers are available and enabled before readiness can be established; this
+requirement applies whether the accelerator is KVM or TCG, since resource
+isolation is independent of emulation mode. Each provisioned instance receives a
+deterministic UUID-named cgroup with a memory ceiling equal to its guest RAM plus
+the fixed QEMU host-memory overhead, a CPU quota equal to its requested vCPU
+count, a 100 ms quota period, and a 4096-process ceiling.
 Provisioning uses `Runtime::start_with_cgroup`, placing the QEMU launcher in
 the cgroup before exec so the daemonized QEMU process inherits membership.
 After QMP becomes available, the worker verifies the pidfile process identity
@@ -124,7 +126,7 @@ still relies on pidfile plus `/proc/<pid>/cmdline` and QMP socket matching.
 Guest-agent readiness and crash testing on a real KVM host remain required
 before production acceptance.
 
-### Durable cgroup identity (schema v10)
+### Durable cgroup identity (schema v11)
 
 The tenancy database records an immutable cgroup binding for each provisioned instance before QEMU launch. The record contains the canonical delegated cgroup root, the canonical instance UUID as its relative cgroup name, and the memory, CPU quota/period, and PID ceilings applied to that group. Binding writes require the active provisioning-operation lease; a retry may reuse an identical binding but cannot silently change its root or limits. This is durable identity metadata, not proof that the kernel still has the group or that a process remains attached. Startup reconciliation verifies the live cgroup directory, kernel-reported control values, and QEMU PID membership before the service can claim the instance is healthy. A missing binding, missing cgroup, mismatched limit, unreadable pidfile, or missing QEMU membership is an unresolved recovery condition and blocks readiness. Legacy instances without a binding are unmanaged from the cgroup perspective and must not be represented as resource-isolated.
 
@@ -132,6 +134,6 @@ Failed-provisioning cleanup clears the durable cgroup binding only after the run
 
 ### QEMU host-memory overhead
 
-The daemon reserves and applies an additional 256 MiB per instance above guest RAM for QEMU process overhead. This amount is included in host capacity admission and the cgroup `memory.max` ceiling; guest-visible RAM remains unchanged. Tenancy schema v11 adds the same overhead to active legacy compute reservations during migration so existing reservations remain consistent with the new admission calculation. The fixed allowance is a conservative initial policy, not a universal upper bound for every device model or workload; host validation must measure actual QEMU resident memory under representative workloads before production capacity is finalized.
+The daemon reserves and applies an additional 256 MiB per instance above guest RAM for QEMU process overhead. This amount is included in host capacity admission and the cgroup `memory.max` ceiling; guest-visible RAM remains unchanged. Tenancy schema v12 adds the same overhead to active legacy compute reservations during migration so existing reservations remain consistent with the new admission calculation. The fixed allowance is a conservative initial policy, not a universal upper bound for every device model or workload; host validation must measure actual QEMU resident memory under representative workloads before production capacity is finalized.
 
 The cgroup runtime also exposes per-instance `memory.events` counters (including OOM and OOM-kill events) and `cpu.stat` usage/throttling counters. These are low-level cumulative kernel counters; the service must sample and persist deltas before presenting rates or alert thresholds. No metrics endpoint or telemetry exporter is claimed by this change.

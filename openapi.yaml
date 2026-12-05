@@ -1,0 +1,157 @@
+openapi: 3.0.3
+info:
+  title: VECTOLITH VM tenant API
+  version: 1.0.0
+  description: Provisioning and lifecycle control of tenant-owned instances.
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - ApiKeyAuth: []
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+  schemas:
+    Resources:
+      type: object
+      required: [vcpus, memory_mib, disk_capacity_bytes]
+      properties:
+        vcpus: {type: integer, minimum: 1}
+        memory_mib: {type: integer, minimum: 256}
+        disk_capacity_bytes: {type: integer, minimum: 1073741824}
+    InstanceSpec:
+      type: object
+      required: [guest_os, resources]
+      properties:
+        guest_os: {type: string, enum: [linux]}
+        resources: {$ref: '#/components/schemas/Resources'}
+    Instance:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        state:
+          type: string
+          enum: [provisioning, starting, ready, busy, stopping, stopped, recovering, failed, deleting, deleted]
+        created_at_unix: {type: integer}
+        updated_at_unix: {type: integer}
+    Operation:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string}
+        status: {type: string, enum: [accepted, running, succeeded, failed]}
+        error: {type: string, nullable: true}
+        created_at_unix: {type: integer}
+        updated_at_unix: {type: integer}
+    CreateInstanceRequest:
+      type: object
+      required: [external_subject, idempotency_key, spec]
+      properties:
+        external_subject: {type: string}
+        idempotency_key: {type: string}
+        spec: {$ref: '#/components/schemas/InstanceSpec'}
+    CreateInstanceResponse:
+      type: object
+      properties:
+        instance: {$ref: '#/components/schemas/Instance'}
+        operation: {$ref: '#/components/schemas/Operation'}
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+paths:
+  /health/live:
+    get:
+      security: []
+      responses: {'200': {description: live}}
+  /health/ready:
+    get:
+      security: []
+      responses:
+        '200': {description: ready}
+        '503': {description: blocked}
+  /v1/instances:
+    post:
+      summary: Provision an instance for a tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateInstanceRequest'}
+      responses:
+        '202':
+          description: accepted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreateInstanceResponse'}
+        '401': {description: unauthorized}
+        '422': {description: invalid request}
+        '503': {description: not ready}
+  /v1/tenants/{external_subject}/instances:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List tenant instances
+      responses:
+        '200':
+          description: instances
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Instance'}
+  /v1/tenants/{external_subject}/instances/{instance_id}:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+      - {name: instance_id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read one instance
+      responses:
+        '200':
+          description: instance
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instance'}
+        '404': {description: not found}
+  /v1/tenants/{external_subject}/instances/{instance_id}/operations:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+      - {name: instance_id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: List operations for an instance
+      responses:
+        '200':
+          description: operations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Operation'}
+  /v1/tenants/{external_subject}/operations:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List recent operations
+      responses:
+        '200':
+          description: operations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Operation'}
+  /v1/tenants/{external_subject}/operations/{operation_id}:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+      - {name: operation_id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read one operation
+      responses:
+        '200':
+          description: operation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '404': {description: not found}

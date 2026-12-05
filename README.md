@@ -61,6 +61,49 @@ cargo test --workspace
 cargo build --workspace
 ```
 
+## Try it without KVM (Ubuntu TCG devbox)
+
+`ubuntu-tcg-devbox.sh` brings up a real Ubuntu 24.04 guest with QEMU TCG
+software emulation. It needs no KVM, no nested virtualization and no cloud
+account, so it runs on plain VMs, CI runners and containers. Everything is
+local under `$HOME/ubuntu-tcg-devbox`.
+
+```sh
+./ubuntu-tcg-devbox.sh deps        # report missing host tools
+./ubuntu-tcg-devbox.sh preflight   # check host, disk and SSH key
+./ubuntu-tcg-devbox.sh prepare     # download base image, build disks and seed
+./ubuntu-tcg-devbox.sh start --wait # boot, wait for a real SSH banner
+./ubuntu-tcg-devbox.sh verify      # seven checks inside the guest
+./ubuntu-tcg-devbox.sh ssh         # interactive shell as the guest user
+./ubuntu-tcg-devbox.sh logs        # serial console output
+./ubuntu-tcg-devbox.sh stop
+```
+
+Defaults are 2 vCPU, 3072 MiB RAM, a 24 GiB system disk and a 16 GiB `/work`
+disk, with guest SSH forwarded to `127.0.0.1:2222`. Override with
+`VM_CPUS`, `VM_RAM_MIB`, `VM_SYSTEM_DISK`, `VM_WORK_DISK`, `SSH_PORT`
+or `VM_ROOT`.
+
+```sh
+VM_CPUS=4 VM_RAM_MIB=6144 ./ubuntu-tcg-devbox.sh prepare
+```
+
+```sh
+./ubuntu-tcg-devbox.sh snapshot before-upgrade   # snapshot the system overlay
+./ubuntu-tcg-devbox.sh discard-overlay           # roll back to the base image
+./ubuntu-tcg-devbox.sh destroy --purge           # remove every artifact
+```
+
+Measured on a 2 vCPU host without KVM: first boot reaches a working SSH
+session in about 144 seconds, later boots in about 164 seconds, and `verify`
+passes all seven checks. TCG emulates every guest instruction in software, so
+guest CPU work is roughly an order of magnitude slower than native. Use this
+to validate images, cloud-init and provisioning on hosts where KVM is not
+available; use the KVM backend for real workloads.
+
+`/work` is partitioned and formatted once. Later boots mount it as-is, so data
+survives reboots and `discard-overlay`; only `destroy` removes it.
+
 ## Storage management
 
 Create and inspect QCOW2 disks through the VECTOLITH storage layer:
@@ -153,8 +196,17 @@ after a graceful shutdown request until process supervision is implemented.
 ## Project status
 
 This repository is an early development foundation, not a production-ready
-virtualization service. The service daemon now performs startup reconciliation
-and exposes health endpoints, but authenticated tenant APIs, robust ongoing
-daemon supervision, safe shutdown verification, storage lifecycle management,
-network isolation, device policy, firmware/TPM provisioning, resource
-accounting, and integration tests against real guests remain outstanding.
+virtualization service. The service daemon performs startup reconciliation,
+exposes health endpoints, and serves an authenticated tenant API: provisioning,
+instance and operation reads, tenant-scoped API keys and idempotent requests.
+The daemon now runs on KVM hosts and, when `/dev/kvm` is unavailable, on QEMU
+TCG software emulation, so it can be evaluated on ordinary VMs, CI runners and
+containers. The contract is documented in [HTTP API](docs/http-api.md) and
+[openapi.yaml](openapi.yaml), with a dependency-free Python client under
+`examples/python`.
+
+Still outstanding: lifecycle control endpoints (start, stop, delete) on top of
+the existing state machine, robust ongoing daemon supervision, safe shutdown
+verification, storage lifecycle management, network isolation, device policy,
+firmware/TPM provisioning, resource accounting, and integration tests against
+real guests in CI.

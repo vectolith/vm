@@ -3,7 +3,10 @@ use serde_json::Value;
 use vm_core::InstanceState;
 use vm_state::{Registry, TenancyStore, VmRecord, VmStatus};
 
-use crate::{cgroup::{CgroupLimits, InstanceCgroup}, Runtime};
+use crate::{
+    Runtime,
+    cgroup::{CgroupLimits, InstanceCgroup},
+};
 
 /// Outcome of reconciling one durable VM record with the host process and QMP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,15 +36,19 @@ pub struct RecoveryReport {
 
 impl RecoveryReport {
     pub fn unresolved(&self) -> usize {
-        self.items.iter().filter(|item| matches!(
-            item.action,
-            RecoveryAction::ProcessStillStopping
-                | RecoveryAction::ProcessStateUnverified
-                | RecoveryAction::UnexpectedProcess
-        )).count()
+        self.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.action,
+                    RecoveryAction::ProcessStillStopping
+                        | RecoveryAction::ProcessStateUnverified
+                        | RecoveryAction::UnexpectedProcess
+                )
+            })
+            .count()
     }
 }
-
 
 /// Result for one tenant-scoped logical instance and its runtime binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,12 +70,20 @@ pub struct TenantRecoveryReport {
 
 impl TenantRecoveryReport {
     pub fn unresolved(&self) -> usize {
-        self.items.iter().filter(|item| matches!(
-            item.runtime_action,
-            RecoveryAction::ProcessStillStopping
-                | RecoveryAction::ProcessStateUnverified
-                | RecoveryAction::UnexpectedProcess
-        ) || item.detail.as_deref().is_some_and(|detail| detail.contains("was not applied"))).count()
+        self.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.runtime_action,
+                    RecoveryAction::ProcessStillStopping
+                        | RecoveryAction::ProcessStateUnverified
+                        | RecoveryAction::UnexpectedProcess
+                ) || item
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("was not applied"))
+            })
+            .count()
     }
 }
 
@@ -80,7 +95,8 @@ pub async fn recover_tenant_instances(
     store: &TenancyStore,
     registry: &Registry,
 ) -> Result<TenantRecoveryReport> {
-    let bindings = store.list_bound_instances()
+    let bindings = store
+        .list_bound_instances()
         .context("listing tenant instances with runtime bindings")?;
     let mut report = TenantRecoveryReport::default();
 
@@ -96,7 +112,9 @@ pub async fn recover_tenant_instances(
                     runtime_action: RecoveryAction::ProcessStateUnverified,
                     logical_state_before: instance.state,
                     logical_state_after: instance.state,
-                    detail: Some(format!("persisted runtime ID is not a valid runtime UUID: {error}")),
+                    detail: Some(format!(
+                        "persisted runtime ID is not a valid runtime UUID: {error}"
+                    )),
                 });
                 continue;
             }
@@ -120,7 +138,8 @@ pub async fn recover_tenant_instances(
         };
 
         let runtime_item = recover_one(registry, record).await?;
-        let refreshed = registry.get(runtime_uuid)
+        let refreshed = registry
+            .get(runtime_uuid)
             .context("reading runtime state after reconciliation")?;
 
         // A runtime process is not considered tenant-healthy unless its durable
@@ -143,34 +162,48 @@ pub async fn recover_tenant_instances(
         };
         let cgroup_check = (|| -> Result<(), String> {
             if cgroup_binding.instance_id != binding.instance_id
-                || cgroup_binding.relative_path != binding.instance_id.to_string() {
+                || cgroup_binding.relative_path != binding.instance_id.to_string()
+            {
                 return Err("persisted cgroup identity does not match the tenant instance".into());
             }
             let cgroup = InstanceCgroup::open_existing(
-                &cgroup_binding.root_path, &cgroup_binding.relative_path,
-            ).map_err(|error| format!("opening persisted instance cgroup failed: {error:#}"))?;
+                &cgroup_binding.root_path,
+                &cgroup_binding.relative_path,
+            )
+            .map_err(|error| format!("opening persisted instance cgroup failed: {error:#}"))?;
             let expected = CgroupLimits {
                 memory_max_bytes: cgroup_binding.memory_max_bytes,
                 cpu_quota_micros: cgroup_binding.cpu_quota_micros,
                 cpu_period_micros: cgroup_binding.cpu_period_micros,
                 pids_max: cgroup_binding.pids_max,
             };
-            let actual = cgroup.limits()
+            let actual = cgroup
+                .limits()
                 .map_err(|error| format!("reading enforced cgroup limits failed: {error:#}"))?;
             if actual != expected {
-                return Err(format!("kernel cgroup limits differ from durable binding: expected {expected:?}, found {actual:?}"));
+                return Err(format!(
+                    "kernel cgroup limits differ from durable binding: expected {expected:?}, found {actual:?}"
+                ));
             }
             if refreshed.status == VmStatus::Running {
                 let pid_text = std::fs::read_to_string(&refreshed.pidfile)
                     .map_err(|error| format!("reading QEMU pidfile failed: {error}"))?;
-                let pid: u32 = pid_text.trim().parse()
+                let pid: u32 = pid_text
+                    .trim()
+                    .parse()
                     .map_err(|error| format!("QEMU pidfile is invalid: {error}"))?;
-                if !cgroup.contains_pid(pid)
-                    .map_err(|error| format!("checking QEMU cgroup membership failed: {error:#}"))? {
-                    return Err("verified QEMU PID is not present in its persisted instance cgroup".into());
+                if !cgroup
+                    .contains_pid(pid)
+                    .map_err(|error| format!("checking QEMU cgroup membership failed: {error:#}"))?
+                {
+                    return Err(
+                        "verified QEMU PID is not present in its persisted instance cgroup".into(),
+                    );
                 }
-            } else if !cgroup.is_empty()
-                .map_err(|error| format!("checking stopped cgroup emptiness failed: {error:#}"))? {
+            } else if !cgroup
+                .is_empty()
+                .map_err(|error| format!("checking stopped cgroup emptiness failed: {error:#}"))?
+            {
                 return Err("instance cgroup still contains processes while runtime is not verified running".into());
             }
             Ok(())
@@ -204,7 +237,9 @@ pub async fn recover_tenant_instances(
                 Err(error) => {
                     detail = Some(format!(
                         "{}; logical instance transition to {:?} was not applied: {}",
-                        detail.unwrap_or_default(), next, error
+                        detail.unwrap_or_default(),
+                        next,
+                        error
                     ));
                     break;
                 }
@@ -258,15 +293,20 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 
     if !running {
         let (next, action) = match previous_status {
-            VmStatus::Starting | VmStatus::Running =>
-                (Some(VmStatus::Failed), RecoveryAction::MarkedFailed),
+            VmStatus::Starting | VmStatus::Running => {
+                (Some(VmStatus::Failed), RecoveryAction::MarkedFailed)
+            }
             VmStatus::Stopping => (Some(VmStatus::Stopped), RecoveryAction::MarkedStopped),
             _ => (None, RecoveryAction::AlreadyHealthy),
         };
         if let Some(next) = next {
-            registry.transition(record.config.vm.uuid, next, Some(
-                "recovery detected that the QEMU process is no longer running".into()
-            )).context("persisting recovered VM state")?;
+            registry
+                .transition(
+                    record.config.vm.uuid,
+                    next,
+                    Some("recovery detected that the QEMU process is no longer running".into()),
+                )
+                .context("persisting recovered VM state")?;
             return Ok(RecoveryItem {
                 vm_id,
                 previous_status,
@@ -289,7 +329,9 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
                 vm_id,
                 previous_status,
                 action: RecoveryAction::ProcessStateUnverified,
-                detail: Some(format!("QEMU process exists but QMP verification failed: {error}")),
+                detail: Some(format!(
+                    "QEMU process exists but QMP verification failed: {error}"
+                )),
             });
         }
     };
@@ -297,13 +339,17 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
 
     match previous_status {
         VmStatus::Starting if matches!(guest_status, Some("running" | "paused")) => {
-            registry.transition(record.config.vm.uuid, VmStatus::Running, None)
+            registry
+                .transition(record.config.vm.uuid, VmStatus::Running, None)
                 .context("promoting recovered VM to running")?;
             Ok(RecoveryItem {
                 vm_id,
                 previous_status,
                 action: RecoveryAction::PromotedToRunning,
-                detail: Some(format!("QMP reports guest status {}", guest_status.unwrap())),
+                detail: Some(format!(
+                    "QMP reports guest status {}",
+                    guest_status.unwrap()
+                )),
             })
         }
         VmStatus::Running if matches!(guest_status, Some("running" | "paused")) => {
@@ -311,7 +357,10 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
                 vm_id,
                 previous_status,
                 action: RecoveryAction::AlreadyHealthy,
-                detail: Some(format!("QMP reports guest status {}", guest_status.unwrap())),
+                detail: Some(format!(
+                    "QMP reports guest status {}",
+                    guest_status.unwrap()
+                )),
             })
         }
         VmStatus::Stopping => Ok(RecoveryItem {
@@ -333,23 +382,28 @@ async fn recover_one(registry: &Registry, record: VmRecord) -> Result<RecoveryIt
     }
 }
 
-
-fn logical_recovery_steps(
-    logical: InstanceState,
-    runtime: VmStatus,
-) -> Vec<InstanceState> {
+fn logical_recovery_steps(logical: InstanceState, runtime: VmStatus) -> Vec<InstanceState> {
     match runtime {
-        VmStatus::Running if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
-            vec![InstanceState::Ready],
-        VmStatus::Stopped if logical == InstanceState::Stopping =>
-            vec![InstanceState::Stopped],
-        VmStatus::Failed if logical == InstanceState::Ready =>
-            vec![InstanceState::Recovering, InstanceState::Failed],
-        VmStatus::Failed if matches!(
-            logical,
-            InstanceState::Provisioning | InstanceState::Starting
-                | InstanceState::Busy | InstanceState::Recovering
-        ) => vec![InstanceState::Failed],
+        VmStatus::Running
+            if matches!(logical, InstanceState::Starting | InstanceState::Recovering) =>
+        {
+            vec![InstanceState::Ready]
+        }
+        VmStatus::Stopped if logical == InstanceState::Stopping => vec![InstanceState::Stopped],
+        VmStatus::Failed if logical == InstanceState::Ready => {
+            vec![InstanceState::Recovering, InstanceState::Failed]
+        }
+        VmStatus::Failed
+            if matches!(
+                logical,
+                InstanceState::Provisioning
+                    | InstanceState::Starting
+                    | InstanceState::Busy
+                    | InstanceState::Recovering
+            ) =>
+        {
+            vec![InstanceState::Failed]
+        }
         _ => Vec::new(),
     }
 }

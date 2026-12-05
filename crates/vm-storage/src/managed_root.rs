@@ -20,35 +20,50 @@ impl ManagedDiskRoot {
         }
         match fs::symlink_metadata(requested) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(StorageError::InvalidMetadata("disk root must not be a symbolic link".into()));
+                return Err(StorageError::InvalidMetadata(
+                    "disk root must not be a symbolic link".into(),
+                ));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let parent = requested.parent().filter(|p| !p.as_os_str().is_empty())
-                    .ok_or_else(|| StorageError::InvalidMetadata("disk root must have a parent".into()))?;
+                let parent = requested
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .ok_or_else(|| {
+                        StorageError::InvalidMetadata("disk root must have a parent".into())
+                    })?;
                 if !parent.is_dir() {
                     return Err(StorageError::ParentMissing(parent.to_path_buf()));
                 }
-                DirBuilder::new().mode(0o700).create(requested)
-                    .map_err(|error| StorageError::InvalidMetadata(format!("cannot create private disk root: {error}")))?;
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(requested)
+                    .map_err(|error| {
+                        StorageError::InvalidMetadata(format!(
+                            "cannot create private disk root: {error}"
+                        ))
+                    })?;
             }
             Err(error) => return Err(StorageError::InvalidMetadata(error.to_string())),
         }
-        let canonical = requested.canonicalize()
+        let canonical = requested
+            .canonicalize()
             .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
         let metadata = fs::symlink_metadata(&canonical)
             .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
         if !metadata.file_type().is_dir() {
-            return Err(StorageError::InvalidMetadata("disk root is not a directory".into()));
+            return Err(StorageError::InvalidMetadata(
+                "disk root is not a directory".into(),
+            ));
         }
         if metadata.mode() & 0o077 != 0 {
             return Err(StorageError::InvalidMetadata(
-                "disk root must not grant group or other permissions".into()
+                "disk root must not grant group or other permissions".into(),
             ));
         }
         if metadata.uid() != unsafe { libc::geteuid() } {
             return Err(StorageError::InvalidMetadata(
-                "disk root must be owned by the daemon effective user".into()
+                "disk root must be owned by the daemon effective user".into(),
             ));
         }
         Ok(Self { path: canonical })
@@ -71,7 +86,7 @@ impl ManagedDiskRoot {
     ) -> Result<(), StorageError> {
         if candidate != self.overlay_path(instance_id) {
             return Err(StorageError::InvalidMetadata(
-                "overlay path is outside the managed instance disk namespace".into()
+                "overlay path is outside the managed instance disk namespace".into(),
             ));
         }
         Ok(())
@@ -92,12 +107,18 @@ mod tests {
     fn creates_private_root_and_derives_instance_paths() {
         let root_path = unique_root();
         let root = ManagedDiskRoot::open(&root_path).unwrap();
-        assert_eq!(fs::metadata(root.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(root.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let instance = InstanceId::new();
         let expected = root.path().join(format!("{}.qcow2", instance));
         assert_eq!(root.overlay_path(instance), expected);
         assert!(root.validate_overlay_path(instance, &expected).is_ok());
-        assert!(root.validate_overlay_path(instance, Path::new("/tmp/attacker.qcow2")).is_err());
+        assert!(
+            root.validate_overlay_path(instance, Path::new("/tmp/attacker.qcow2"))
+                .is_err()
+        );
         fs::remove_dir(root_path).unwrap();
     }
 

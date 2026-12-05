@@ -3,17 +3,17 @@ pub mod qmp_inventory;
 pub mod recovery;
 pub mod startup;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::{
     fs,
-    path::Path,
-    process::Command,
     os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::{sleep, Duration, Instant},
+    time::{Duration, Instant, sleep},
 };
 use vm_core::VmConfig;
 
@@ -24,7 +24,9 @@ pub struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self { qemu_binary: "qemu-system-x86_64".into() }
+        Self {
+            qemu_binary: "qemu-system-x86_64".into(),
+        }
     }
 }
 
@@ -53,11 +55,17 @@ impl Runtime {
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
         config.validate_for_initial_backend()?;
-        if !Path::new("/dev/kvm").exists() {
-            bail!("KVM unavailable: /dev/kvm does not exist");
+        let acceleration = config.hardware.acceleration.as_str();
+        if acceleration == "kvm" && !Path::new("/dev/kvm").exists() {
+            bail!(
+                "KVM unavailable: /dev/kvm does not exist; configure acceleration = \"tcg\" to use software emulation"
+            );
         }
         if !config.storage.disk.is_file() {
-            bail!("virtual disk does not exist: {}", config.storage.disk.display());
+            bail!(
+                "virtual disk does not exist: {}",
+                config.storage.disk.display()
+            );
         }
         if pidfile.exists() {
             if Self::is_running(pidfile, qmp_socket)? {
@@ -71,37 +79,86 @@ impl Runtime {
             bail!("QMP socket exists without a pidfile; refusing to remove an unverified socket");
         }
 
-        if let Some(parent) = qmp_socket.parent().filter(|path| !path.as_os_str().is_empty()) {
+        if let Some(parent) = qmp_socket
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
             fs::create_dir_all(parent)?;
         }
         if let Some(parent) = pidfile.parent().filter(|path| !path.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
 
-        let drive = format!("file={},format=qcow2,if=virtio", config.storage.disk.display());
+        let drive = format!(
+            "file={},format=qcow2,if=virtio",
+            config.storage.disk.display()
+        );
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
+        let console_log = Self::console_log_path(pidfile);
+        if let Some(parent) = console_log.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let nic = match config.network.mode.as_str() {
+            "none" => "none".to_string(),
+            _ => match config.network.ssh_host_port {
+                Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
+                None => "user,model=virtio-net-pci".to_string(),
+            },
+        };
         let mut command = Command::new(&self.qemu_binary);
         command
             .arg("-no-user-config")
-            .arg("-name").arg(&config.vm.name)
-            .arg("-machine").arg("q35,accel=kvm")
-            .arg("-display").arg("none")
-            .arg("-cpu").arg("host")
-            .arg("-smp").arg(config.hardware.cpus.to_string())
-            .arg("-m").arg(config.hardware.memory_mb.to_string())
-            .arg("-drive").arg(drive)
-            .arg("-nic").arg("none")
-            .arg("-qmp").arg(&qmp)
+            .arg("-name")
+            .arg(&config.vm.name)
+            .arg("-machine")
+            .arg(format!("q35,accel={acceleration}"))
+            .arg("-display")
+            .arg("none")
+            .arg("-cpu")
+            .arg(if acceleration == "kvm" { "host" } else { "max" })
+            .arg("-smp")
+            .arg(config.hardware.cpus.to_string())
+            .arg("-m")
+            .arg(config.hardware.memory_mb.to_string())
+            .arg("-drive")
+            .arg(drive)
+            .arg("-nic")
+            .arg(&nic)
+            .arg("-serial")
+            .arg(format!("file:{}", console_log.display()))
+            .arg("-monitor")
+            .arg("none")
+            .arg("-boot")
+            .arg("order=c")
+            .arg("-rtc")
+            .arg("base=utc");
+        if config.cloud_init.enabled {
+            let seed = Self::write_cloud_init_seed(config, pidfile)?;
+            command.arg("-drive").arg(format!(
+                "file={},format=raw,if=virtio,readonly=on",
+                seed.display()
+            ));
+        }
+        command
+            .arg("-qmp")
+            .arg(&qmp)
             .arg("-daemonize")
-            .arg("-pidfile").arg(pidfile);
+            .arg("-pidfile")
+            .arg(pidfile);
         if let Some(cgroup) = cgroup {
             let control_path = std::ffi::CString::new(
-                cgroup.path().join("cgroup.procs").as_os_str().as_encoded_bytes()
+                cgroup
+                    .path()
+                    .join("cgroup.procs")
+                    .as_os_str()
+                    .as_encoded_bytes(),
             )?;
             unsafe {
                 command.pre_exec(move || {
                     let fd = libc::open(control_path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-                    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+                    if fd < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                     let pid = libc::getpid().to_string();
                     let written = libc::write(fd, pid.as_ptr().cast(), pid.len());
                     let write_error = if written == pid.len() as isize {
@@ -110,7 +167,9 @@ impl Runtime {
                         Some(std::io::Error::last_os_error())
                     };
                     libc::close(fd);
-                    if let Some(error) = write_error { return Err(error); }
+                    if let Some(error) = write_error {
+                        return Err(error);
+                    }
                     Ok(())
                 });
             }
@@ -131,20 +190,27 @@ impl Runtime {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error).context("reading QEMU pidfile"),
         };
-        let pid: u32 = pid_text.trim().parse().context("invalid PID in QEMU pidfile")?;
+        let pid: u32 = pid_text
+            .trim()
+            .parse()
+            .context("invalid PID in QEMU pidfile")?;
         let process_root = format!("/proc/{pid}");
         let executable = match fs::read_link(format!("{process_root}/exe")) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error).context("reading QEMU executable identity"),
         };
-        let executable_name = executable.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let executable_name = executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if !executable_name.starts_with("qemu-system-") || executable_name.ends_with(" (deleted)") {
             bail!("PID file executable is not a QEMU system emulator");
         }
         let process_status = fs::read_to_string(format!("{process_root}/status"))
             .context("reading QEMU process credentials")?;
-        let real_uid = process_status.lines()
+        let real_uid = process_status
+            .lines()
             .find_map(|line| line.strip_prefix("Uid:"))
             .and_then(|line| line.split_whitespace().next())
             .and_then(|value| value.parse::<u32>().ok())
@@ -162,13 +228,72 @@ impl Runtime {
         let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
         let is_qemu = args.iter().any(|arg| {
             arg.starts_with(b"qemu-system-")
-                || arg.windows(b"qemu-system-".len()).any(|window| window == b"qemu-system-")
+                || arg
+                    .windows(b"qemu-system-".len())
+                    .any(|window| window == b"qemu-system-")
         });
-        let has_socket = args.iter().any(|arg| *arg == expected_qmp.as_bytes());
+        let has_socket = args.contains(&expected_qmp.as_bytes());
         if !is_qemu || !has_socket {
-            bail!("PID file does not identify the expected QEMU process for {}", qmp_socket.display());
+            bail!(
+                "PID file does not identify the expected QEMU process for {}",
+                qmp_socket.display()
+            );
         }
         Ok(true)
+    }
+
+    /// Render a NoCloud seed ISO next to the instance pidfile so first boot
+    /// creates the configured account with the given SSH keys.
+    fn write_cloud_init_seed(config: &VmConfig, pidfile: &Path) -> Result<PathBuf> {
+        let seed_dir = pidfile.with_extension("seed.d");
+        let seed_iso = pidfile.with_extension("seed.iso");
+        fs::create_dir_all(&seed_dir)?;
+        let hostname = config
+            .cloud_init
+            .hostname
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| config.vm.name.clone());
+        let user = config.cloud_init.user_or_default();
+        let keys = config
+            .cloud_init
+            .ssh_authorized_keys
+            .iter()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+            .map(|key| format!("      - {key}\n"))
+            .collect::<String>();
+        let meta_data = format!(
+            "instance-id: {}\nlocal-hostname: {}\n",
+            config.vm.uuid, hostname
+        );
+        let user_data = format!(
+            "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\nusers:\n  - name: {user}\n    shell: /bin/sh\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ sh, -c, \"rc-update add sshd default 2>/dev/null || systemctl enable --now ssh 2>/dev/null || true\" ]\n  - [ sh, -c, \"rc-service sshd restart 2>/dev/null || true\" ]\n"
+        );
+        fs::write(seed_dir.join("meta-data"), meta_data)?;
+        fs::write(seed_dir.join("user-data"), user_data)?;
+        let _ = fs::remove_file(&seed_iso);
+        let status = Command::new("genisoimage")
+            .arg("-quiet")
+            .arg("-output")
+            .arg(&seed_iso)
+            .arg("-volid")
+            .arg("cidata")
+            .arg("-joliet")
+            .arg("-rock")
+            .arg(seed_dir.join("user-data"))
+            .arg(seed_dir.join("meta-data"))
+            .status()
+            .context("failed to run genisoimage for the cloud-init seed")?;
+        if !status.success() {
+            bail!("genisoimage failed to build the cloud-init seed ISO");
+        }
+        Ok(seed_iso)
+    }
+
+    /// Serial console capture for an instance, kept next to its pidfile.
+    pub fn console_log_path(pidfile: &Path) -> PathBuf {
+        pidfile.with_extension("console.log")
     }
 
     pub async fn wait_for_socket(socket: &Path, attempts: usize) -> Result<()> {
@@ -181,11 +306,7 @@ impl Runtime {
         bail!("QMP socket did not become available")
     }
 
-    pub async fn wait_for_exit(
-        pidfile: &Path,
-        qmp_socket: &Path,
-        timeout: Duration,
-    ) -> Result<()> {
+    pub async fn wait_for_exit(pidfile: &Path, qmp_socket: &Path, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
             if !Self::is_running(pidfile, qmp_socket)? {
@@ -201,25 +322,43 @@ impl Runtime {
     }
 
     async fn qmp_request(socket: &Path, request: serde_json::Value) -> Result<serde_json::Value> {
-        let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
+        let stream = UnixStream::connect(socket)
+            .await
+            .context("cannot connect to QMP socket")?;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        reader.read_line(&mut line).await.context("reading QMP greeting")?;
+        reader
+            .read_line(&mut line)
+            .await
+            .context("reading QMP greeting")?;
         let greeting: serde_json::Value = serde_json::from_str(&line)?;
-        if greeting.get("QMP").is_none() { bail!("invalid QMP greeting"); }
+        if greeting.get("QMP").is_none() {
+            bail!("invalid QMP greeting");
+        }
 
-        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
+        reader
+            .get_mut()
+            .write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n")
+            .await?;
         loop {
             line.clear();
-            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during capability negotiation"); }
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("QMP closed during capability negotiation");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
             if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") {
-                if value.get("error").is_some() { bail!("QMP capability negotiation failed: {value}"); }
+                if value.get("error").is_some() {
+                    bail!("QMP capability negotiation failed: {value}");
+                }
                 break;
             }
         }
 
-        let request_id = request.get("id").and_then(|v| v.as_str()).unwrap_or("vectolith-request").to_owned();
+        let request_id = request
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("vectolith-request")
+            .to_owned();
         let mut request = request;
         request["id"] = serde_json::Value::String(request_id.clone());
         let payload = serde_json::to_vec(&request)?;
@@ -227,24 +366,36 @@ impl Runtime {
         reader.get_mut().write_all(b"\n").await?;
         loop {
             line.clear();
-            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed before command response"); }
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("QMP closed before command response");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("id").and_then(|v| v.as_str()) != Some(&request_id) { continue; }
-            if value.get("error").is_some() { bail!("QMP command failed: {value}"); }
+            if value.get("id").and_then(|v| v.as_str()) != Some(&request_id) {
+                continue;
+            }
+            if value.get("error").is_some() {
+                bail!("QMP command failed: {value}");
+            }
             return Ok(value);
         }
     }
 
     pub async fn qmp_command(socket: &Path, command: &str) -> Result<serde_json::Value> {
-        if !matches!(command, "query-status" | "query-block" | "system_powerdown" | "quit") {
+        if !matches!(
+            command,
+            "query-status" | "query-block" | "system_powerdown" | "quit"
+        ) {
             bail!("QMP command is not permitted by the runtime: {command}");
         }
         Self::qmp_request(socket, serde_json::json!({"execute": command})).await
     }
 
     fn validate_device_id(id: &str) -> Result<()> {
-        if id.is_empty() || id.len() > 48
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        if id.is_empty()
+            || id.len() > 48
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             bail!("device ID must be 1-48 ASCII letters, digits, '-' or '_'");
         }
@@ -254,12 +405,25 @@ impl Runtime {
     /// Attach a QCOW2 disk to a running VM as a VirtIO block device.
     pub async fn attach_disk(socket: &Path, disk: &Path, device_id: &str) -> Result<()> {
         Self::validate_device_id(device_id)?;
-        if !disk.is_absolute() { bail!("disk path must be absolute"); }
-        if !disk.is_file() { bail!("disk image does not exist: {}", disk.display()); }
+        if !disk.is_absolute() {
+            bail!("disk path must be absolute");
+        }
+        if !disk.is_file() {
+            bail!("disk image does not exist: {}", disk.display());
+        }
         let info = tokio::process::Command::new("qemu-img")
-            .arg("info").arg("--output=json").arg(disk).output().await
+            .arg("info")
+            .arg("--output=json")
+            .arg(disk)
+            .output()
+            .await
             .context("executing qemu-img info")?;
-        if !info.status.success() { bail!("qemu-img info failed: {}", String::from_utf8_lossy(&info.stderr).trim()); }
+        if !info.status.success() {
+            bail!(
+                "qemu-img info failed: {}",
+                String::from_utf8_lossy(&info.stderr).trim()
+            );
+        }
         let metadata: serde_json::Value = serde_json::from_slice(&info.stdout)?;
         if metadata.get("format").and_then(|v| v.as_str()) != Some("qcow2") {
             bail!("only QCOW2 disks can be hot-attached");
@@ -267,27 +431,41 @@ impl Runtime {
 
         let node_name = format!("vectolith_{device_id}");
         let filename = disk.to_str().context("disk path is not valid UTF-8")?;
-        Self::qmp_request(socket, serde_json::json!({
-            "execute": "blockdev-add",
-            "arguments": {
-                "node-name": node_name,
-                "driver": "qcow2",
-                "file": {"driver": "file", "filename": filename}
-            }
-        })).await.context("adding QCOW2 block node")?;
+        Self::qmp_request(
+            socket,
+            serde_json::json!({
+                "execute": "blockdev-add",
+                "arguments": {
+                    "node-name": node_name,
+                    "driver": "qcow2",
+                    "file": {"driver": "file", "filename": filename}
+                }
+            }),
+        )
+        .await
+        .context("adding QCOW2 block node")?;
 
-        if let Err(error) = Self::qmp_request(socket, serde_json::json!({
-            "execute": "device_add",
-            "arguments": {
-                "driver": "virtio-blk-pci",
-                "drive": node_name,
-                "id": device_id
-            }
-        })).await {
-            let _ = Self::qmp_request(socket, serde_json::json!({
-                "execute": "blockdev-del",
-                "arguments": {"node-name": node_name}
-            })).await;
+        if let Err(error) = Self::qmp_request(
+            socket,
+            serde_json::json!({
+                "execute": "device_add",
+                "arguments": {
+                    "driver": "virtio-blk-pci",
+                    "drive": node_name,
+                    "id": device_id
+                }
+            }),
+        )
+        .await
+        {
+            let _ = Self::qmp_request(
+                socket,
+                serde_json::json!({
+                    "execute": "blockdev-del",
+                    "arguments": {"node-name": node_name}
+                }),
+            )
+            .await;
             return Err(error).context("adding VirtIO block device");
         }
         Ok(())
@@ -296,25 +474,41 @@ impl Runtime {
     /// Detach a VirtIO disk and wait until QEMU confirms device removal.
     pub async fn detach_disk(socket: &Path, device_id: &str, timeout: Duration) -> Result<()> {
         Self::validate_device_id(device_id)?;
-        let stream = UnixStream::connect(socket).await.context("cannot connect to QMP socket")?;
+        let stream = UnixStream::connect(socket)
+            .await
+            .context("cannot connect to QMP socket")?;
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        reader.read_line(&mut line).await.context("reading QMP greeting")?;
-        reader.get_mut().write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n").await?;
+        reader
+            .read_line(&mut line)
+            .await
+            .context("reading QMP greeting")?;
+        reader
+            .get_mut()
+            .write_all(b"{\"execute\":\"qmp_capabilities\",\"id\":\"vectolith-capabilities\"}\n")
+            .await?;
         loop {
             line.clear();
-            if reader.read_line(&mut line).await? == 0 { bail!("QMP closed during capability negotiation"); }
+            if reader.read_line(&mut line).await? == 0 {
+                bail!("QMP closed during capability negotiation");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
-            if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") { break; }
+            if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-capabilities") {
+                break;
+            }
         }
 
-        reader.get_mut().write_all(
-            serde_json::to_string(&serde_json::json!({
-                "execute": "device_del",
-                "arguments": {"id": device_id},
-                "id": "vectolith-device-del"
-            }))?.as_bytes()
-        ).await?;
+        reader
+            .get_mut()
+            .write_all(
+                serde_json::to_string(&serde_json::json!({
+                    "execute": "device_del",
+                    "arguments": {"id": device_id},
+                    "id": "vectolith-device-del"
+                }))?
+                .as_bytes(),
+            )
+            .await?;
         reader.get_mut().write_all(b"\n").await?;
 
         let deadline = Instant::now() + timeout;
@@ -329,25 +523,39 @@ impl Runtime {
                 Ok(Err(error)) => return Err(error.into()),
                 Err(_) => break,
             };
-            if count == 0 { bail!("QMP closed while waiting for device removal"); }
+            if count == 0 {
+                bail!("QMP closed while waiting for device removal");
+            }
             let value: serde_json::Value = serde_json::from_str(&line)?;
             if value.get("id").and_then(|v| v.as_str()) == Some("vectolith-device-del") {
-                if value.get("error").is_some() { bail!("QMP rejected device removal: {value}"); }
+                if value.get("error").is_some() {
+                    bail!("QMP rejected device removal: {value}");
+                }
                 command_accepted = true;
             }
             if value.get("event").and_then(|v| v.as_str()) == Some("DEVICE_DELETED")
-                && value.pointer("/data/device").and_then(|v| v.as_str()) == Some(device_id) {
+                && value.pointer("/data/device").and_then(|v| v.as_str()) == Some(device_id)
+            {
                 device_removed = true;
             }
         }
-        if !command_accepted { bail!("QMP did not acknowledge device removal for {device_id}"); }
-        if !device_removed { bail!("timed out waiting for QEMU DEVICE_DELETED event for {device_id}"); }
+        if !command_accepted {
+            bail!("QMP did not acknowledge device removal for {device_id}");
+        }
+        if !device_removed {
+            bail!("timed out waiting for QEMU DEVICE_DELETED event for {device_id}");
+        }
 
         let node_name = format!("vectolith_{device_id}");
-        Self::qmp_request(socket, serde_json::json!({
-            "execute": "blockdev-del",
-            "arguments": {"node-name": node_name}
-        })).await.context("removing detached block node")?;
+        Self::qmp_request(
+            socket,
+            serde_json::json!({
+                "execute": "blockdev-del",
+                "arguments": {"node-name": node_name}
+            }),
+        )
+        .await
+        .context("removing detached block node")?;
         Ok(())
     }
 

@@ -1,5 +1,9 @@
 pub mod tenancy_store;
-pub use tenancy_store::{CapacityReservation, CgroupBinding, DiskAllocation, DiskAllocationStatus, HostCapacityLimits, OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore, TenancyStoreError};
+pub use tenancy_store::{
+    CapacityReservation, CgroupBinding, DiskAllocation, DiskAllocationStatus, HostCapacityLimits,
+    OperationClaim, OperationStatus, ProvisioningOperation, RuntimeBinding, TenancyStore,
+    TenancyStoreError, sha256_file,
+};
 pub use vm_core::ManagedImage;
 
 use serde::{Deserialize, Serialize};
@@ -92,7 +96,10 @@ pub enum RegistryError {
     #[error("VM {0} is not registered")]
     NotFound(Uuid),
     #[error("invalid VM state transition: {from} -> {to}")]
-    InvalidTransition { from: &'static str, to: &'static str },
+    InvalidTransition {
+        from: &'static str,
+        to: &'static str,
+    },
     #[error("registry mutex was poisoned")]
     LockPoisoned,
     #[error("disk device {0} is already registered")]
@@ -113,15 +120,24 @@ impl Registry {
             fs::create_dir_all(parent)?;
         }
         if !path.exists() {
-            let initial = RegistryData { schema_version: 1, vms: BTreeMap::new() };
+            let initial = RegistryData {
+                schema_version: 1,
+                vms: BTreeMap::new(),
+            };
             let bytes = serde_json::to_vec_pretty(&initial)?;
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
         } else {
             let _: RegistryData = Self::read_data(&path)?;
         }
-        Ok(Self { path, writer: Mutex::new(()) })
+        Ok(Self {
+            path,
+            writer: Mutex::new(()),
+        })
     }
 
     fn read_data(path: &Path) -> Result<RegistryData, RegistryError> {
@@ -131,7 +147,8 @@ impl Registry {
             return Err(serde_json::Error::io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unsupported registry schema version",
-            )).into());
+            ))
+            .into());
         }
         Ok(data)
     }
@@ -139,9 +156,17 @@ impl Registry {
     fn write_data(&self, data: &RegistryData) -> Result<(), RegistryError> {
         let bytes = serde_json::to_vec_pretty(data)?;
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = self.path.file_name().and_then(|v| v.to_str()).unwrap_or("registry.json");
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("registry.json");
         let temp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temp_path)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp_path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&temp_path, &self.path)?;
@@ -159,7 +184,10 @@ impl Registry {
         qmp_socket: PathBuf,
         pidfile: PathBuf,
     ) -> Result<VmRecord, RegistryError> {
-        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
         let mut data = self.load()?;
         let id = config.vm.uuid;
         if data.vms.contains_key(&id) {
@@ -187,7 +215,10 @@ impl Registry {
         next: VmStatus,
         error: Option<String>,
     ) -> Result<VmRecord, RegistryError> {
-        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
         let mut data = self.load()?;
         let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
         if !record.status.can_transition_to(next) {
@@ -211,10 +242,16 @@ impl Registry {
         qmp_socket: PathBuf,
         pidfile: PathBuf,
     ) -> Result<VmRecord, RegistryError> {
-        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
         let mut data = self.load()?;
         let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
-        if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping) {
+        if matches!(
+            record.status,
+            VmStatus::Starting | VmStatus::Running | VmStatus::Stopping
+        ) {
             return Err(RegistryError::InvalidTransition {
                 from: record.status.as_str(),
                 to: "definition_update",
@@ -243,15 +280,24 @@ impl Registry {
         path: PathBuf,
         node_name: String,
     ) -> Result<VmRecord, RegistryError> {
-        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
         let mut data = self.load()?;
         let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
         if record.attached_disks.contains_key(&device_id) {
             return Err(RegistryError::DeviceAlreadyExists(device_id));
         }
-        record.attached_disks.insert(device_id.clone(), AttachedDisk {
-            device_id, path, node_name, attached_at_unix: now_unix(),
-        });
+        record.attached_disks.insert(
+            device_id.clone(),
+            AttachedDisk {
+                device_id,
+                path,
+                node_name,
+                attached_at_unix: now_unix(),
+            },
+        );
         record.updated_at_unix = now_unix();
         let result = record.clone();
         self.write_data(&data)?;
@@ -263,7 +309,10 @@ impl Registry {
         id: Uuid,
         device_id: &str,
     ) -> Result<VmRecord, RegistryError> {
-        let _guard = self.writer.lock().map_err(|_| RegistryError::LockPoisoned)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
         let mut data = self.load()?;
         let record = data.vms.get_mut(&id).ok_or(RegistryError::NotFound(id))?;
         if record.attached_disks.remove(device_id).is_none() {
@@ -275,8 +324,27 @@ impl Registry {
         Ok(result)
     }
 
+    /// Forget a runtime record. Used after an instance is deleted and its QEMU
+    /// artifacts are gone; the authoritative tenancy record is unaffected.
+    pub fn remove(&self, id: Uuid) -> Result<(), RegistryError> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| RegistryError::LockPoisoned)?;
+        let mut data = self.load()?;
+        if data.vms.remove(&id).is_none() {
+            return Err(RegistryError::NotFound(id));
+        }
+        self.write_data(&data)?;
+        Ok(())
+    }
+
     pub fn get(&self, id: Uuid) -> Result<VmRecord, RegistryError> {
-        self.load()?.vms.get(&id).cloned().ok_or(RegistryError::NotFound(id))
+        self.load()?
+            .vms
+            .get(&id)
+            .cloned()
+            .ok_or(RegistryError::NotFound(id))
     }
 
     pub fn list(&self) -> Result<Vec<VmRecord>, RegistryError> {
@@ -285,13 +353,19 @@ impl Registry {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vm_core::{FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, StorageConfig, VmIdentity};
+    use vm_core::{
+        FirmwareConfig, GuestArchitecture, GuestOs, HardwareConfig, NetworkConfig, StorageConfig,
+        VmIdentity,
+    };
 
     fn sample_config() -> VmConfig {
         VmConfig {
@@ -302,10 +376,24 @@ mod tests {
                 guest_os: GuestOs::Linux,
             },
             hardware: HardwareConfig {
-                cpus: 2, memory_mb: 1024, machine: "q35".into(), acceleration: "kvm".into(),
+                cpus: 2,
+                memory_mb: 1024,
+                machine: "q35".into(),
+                acceleration: "kvm".into(),
             },
-            storage: StorageConfig { disk: "/tmp/test.qcow2".into(), format: "qcow2".into() },
-            firmware: FirmwareConfig { kind: "bios".into(), secure_boot: false },
+            storage: StorageConfig {
+                disk: "/tmp/test.qcow2".into(),
+                format: "qcow2".into(),
+            },
+            firmware: FirmwareConfig {
+                kind: "bios".into(),
+                secure_boot: false,
+            },
+            network: NetworkConfig {
+                mode: "user".into(),
+                ssh_host_port: None,
+            },
+            cloud_init: Default::default(),
         }
     }
 
@@ -319,7 +407,9 @@ mod tests {
         let registry = Registry::open(&path).unwrap();
         let config = sample_config();
         let id = config.vm.uuid;
-        registry.register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into()).unwrap();
+        registry
+            .register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into())
+            .unwrap();
         registry.transition(id, VmStatus::Starting, None).unwrap();
         registry.transition(id, VmStatus::Running, None).unwrap();
 
@@ -334,18 +424,24 @@ mod tests {
         let registry = Registry::open(&path).unwrap();
         let config = sample_config();
         let id = config.vm.uuid;
-        registry.register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into()).unwrap();
-        registry.record_attached_disk(
-            id,
-            "data01".into(),
-            "/var/lib/vectolith/data.qcow2".into(),
-            "vectolith_data01".into(),
-        ).unwrap();
+        registry
+            .register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into())
+            .unwrap();
+        registry
+            .record_attached_disk(
+                id,
+                "data01".into(),
+                "/var/lib/vectolith/data.qcow2".into(),
+                "vectolith_data01".into(),
+            )
+            .unwrap();
 
         let reopened = Registry::open(&path).unwrap();
         let record = reopened.get(id).unwrap();
-        assert_eq!(record.attached_disks.get("data01").unwrap().path,
-            PathBuf::from("/var/lib/vectolith/data.qcow2"));
+        assert_eq!(
+            record.attached_disks.get("data01").unwrap().path,
+            PathBuf::from("/var/lib/vectolith/data.qcow2")
+        );
         reopened.remove_attached_disk(id, "data01").unwrap();
         assert!(reopened.get(id).unwrap().attached_disks.is_empty());
         fs::remove_file(path).unwrap();
@@ -357,7 +453,9 @@ mod tests {
         let registry = Registry::open(&path).unwrap();
         let config = sample_config();
         let id = config.vm.uuid;
-        registry.register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into()).unwrap();
+        registry
+            .register(config, "/tmp/vm.sock".into(), "/tmp/vm.pid".into())
+            .unwrap();
         assert!(matches!(
             registry.transition(id, VmStatus::Running, None),
             Err(RegistryError::InvalidTransition { .. })

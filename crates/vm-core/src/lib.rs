@@ -1,5 +1,9 @@
 pub mod tenancy;
-pub use tenancy::{Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec, InstanceState, ManagedImage, OperationId, ResourceProfile, Tenant, TenantId, TenancyError, WorkloadId, WorkloadIdentity, WorkloadKind};
+pub use tenancy::{
+    Application, ApplicationId, Instance, InstanceId, InstanceOwnership, InstanceSpec,
+    InstanceState, ManagedImage, OperationId, ResourceProfile, TenancyError, Tenant, TenantId,
+    WorkloadId, WorkloadIdentity, WorkloadKind,
+};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -13,6 +17,10 @@ pub struct VmConfig {
     pub storage: StorageConfig,
     #[serde(default)]
     pub firmware: FirmwareConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
+    #[serde(default)]
+    pub cloud_init: CloudInitConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,11 +33,19 @@ pub struct VmIdentity {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum GuestArchitecture { X86_64, Aarch64 }
+pub enum GuestArchitecture {
+    X86_64,
+    Aarch64,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum GuestOs { Linux, Windows, Macos, Other }
+pub enum GuestOs {
+    Linux,
+    Windows,
+    Macos,
+    Other,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareConfig {
@@ -48,6 +64,53 @@ pub struct StorageConfig {
     pub format: String,
 }
 
+/// Optional NoCloud cloud-init seed so first boot creates a usable
+/// account with SSH access instead of an unconfigured guest.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CloudInitConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub ssh_authorized_keys: Vec<String>,
+}
+
+impl CloudInitConfig {
+    pub fn user_or_default(&self) -> String {
+        self.user
+            .clone()
+            .filter(|user| !user.trim().is_empty())
+            .unwrap_or_else(|| "vectolith".into())
+    }
+}
+
+/// Guest networking. "user" (QEMU SLIRP) needs no host privileges and
+/// gives outbound connectivity plus optional SSH port forwarding;
+/// "none" isolates the guest completely.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    #[serde(default = "default_network_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub ssh_host_port: Option<u16>,
+}
+
+fn default_network_mode() -> String {
+    "user".into()
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_network_mode(),
+            ssh_host_port: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FirmwareConfig {
     #[serde(default = "default_firmware")]
@@ -56,39 +119,84 @@ pub struct FirmwareConfig {
     pub secure_boot: bool,
 }
 
-fn default_machine() -> String { "q35".into() }
-fn default_acceleration() -> String { "kvm".into() }
-fn default_disk_format() -> String { "qcow2".into() }
-fn default_firmware() -> String { "bios".into() }
+fn default_machine() -> String {
+    "q35".into()
+}
+fn default_acceleration() -> String {
+    "kvm".into()
+}
+fn default_disk_format() -> String {
+    "qcow2".into()
+}
+fn default_firmware() -> String {
+    "bios".into()
+}
+
+impl Default for FirmwareConfig {
+    fn default() -> Self {
+        Self {
+            kind: default_firmware(),
+            secure_boot: false,
+        }
+    }
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
-    #[error("VM name cannot be empty")] EmptyName,
-    #[error("CPU and memory allocations must be positive")] InvalidResources,
-    #[error("unsupported architecture for the initial backend")] UnsupportedArchitecture,
-    #[error("unsupported acceleration mode")] UnsupportedAcceleration,
-    #[error("unsupported machine type")] UnsupportedMachine,
-    #[error("only qcow2 disks are supported")] UnsupportedDiskFormat,
-    #[error("disk path must be absolute")] DiskPathNotAbsolute,
-    #[error("macOS guests require a compliant Apple-hardware backend")] MacosBackendUnavailable,
+    #[error("VM name cannot be empty")]
+    EmptyName,
+    #[error("CPU and memory allocations must be positive")]
+    InvalidResources,
+    #[error("unsupported architecture for the initial backend")]
+    UnsupportedArchitecture,
+    #[error("unsupported acceleration mode")]
+    UnsupportedAcceleration,
+    #[error("unsupported machine type")]
+    UnsupportedMachine,
+    #[error("only qcow2 disks are supported")]
+    UnsupportedDiskFormat,
+    #[error("disk path must be absolute")]
+    DiskPathNotAbsolute,
+    #[error("macOS guests require a compliant Apple-hardware backend")]
+    MacosBackendUnavailable,
+    #[error("unsupported network mode")]
+    UnsupportedNetworkMode,
+    #[error("SSH forwarding requires network mode \"user\"")]
+    SshForwardNeedsUserNetwork,
 }
 
 impl VmConfig {
     pub fn validate_for_initial_backend(&self) -> Result<(), ConfigError> {
-        if self.vm.name.trim().is_empty() { return Err(ConfigError::EmptyName); }
+        if self.vm.name.trim().is_empty() {
+            return Err(ConfigError::EmptyName);
+        }
         if self.hardware.cpus == 0 || self.hardware.memory_mb == 0 {
             return Err(ConfigError::InvalidResources);
         }
         if self.vm.architecture != GuestArchitecture::X86_64 {
             return Err(ConfigError::UnsupportedArchitecture);
         }
-        if self.hardware.acceleration != "kvm" {
+        if !matches!(self.hardware.acceleration.as_str(), "kvm" | "tcg") {
             return Err(ConfigError::UnsupportedAcceleration);
         }
-        if self.hardware.machine != "q35" { return Err(ConfigError::UnsupportedMachine); }
-        if self.storage.format != "qcow2" { return Err(ConfigError::UnsupportedDiskFormat); }
-        if !self.storage.disk.is_absolute() { return Err(ConfigError::DiskPathNotAbsolute); }
-        if self.vm.guest_os == GuestOs::Macos { return Err(ConfigError::MacosBackendUnavailable); }
+        if self.hardware.machine != "q35" {
+            return Err(ConfigError::UnsupportedMachine);
+        }
+        if self.storage.format != "qcow2" {
+            return Err(ConfigError::UnsupportedDiskFormat);
+        }
+        if !self.storage.disk.is_absolute() {
+            return Err(ConfigError::DiskPathNotAbsolute);
+        }
+        if self.vm.guest_os == GuestOs::Macos {
+            return Err(ConfigError::MacosBackendUnavailable);
+        }
+        if !matches!(self.network.mode.as_str(), "user" | "none") {
+            return Err(ConfigError::UnsupportedNetworkMode);
+        }
+        if self.network.ssh_host_port.is_some() && self.network.mode != "user" {
+            return Err(ConfigError::SshForwardNeedsUserNetwork);
+        }
         Ok(())
     }
 }
@@ -99,29 +207,91 @@ mod tests {
 
     fn sample() -> VmConfig {
         VmConfig {
-            vm: VmIdentity { name: "test".into(), uuid: Uuid::nil(),
-                architecture: GuestArchitecture::X86_64, guest_os: GuestOs::Linux },
-            hardware: HardwareConfig { cpus: 2, memory_mb: 2048,
-                machine: "q35".into(), acceleration: "kvm".into() },
-            storage: StorageConfig { disk: "/tmp/test.qcow2".into(), format: "qcow2".into() },
-            firmware: FirmwareConfig { kind: "bios".into(), secure_boot: false },
+            vm: VmIdentity {
+                name: "test".into(),
+                uuid: Uuid::nil(),
+                architecture: GuestArchitecture::X86_64,
+                guest_os: GuestOs::Linux,
+            },
+            hardware: HardwareConfig {
+                cpus: 2,
+                memory_mb: 2048,
+                machine: "q35".into(),
+                acceleration: "kvm".into(),
+            },
+            storage: StorageConfig {
+                disk: "/tmp/test.qcow2".into(),
+                format: "qcow2".into(),
+            },
+            firmware: FirmwareConfig {
+                kind: "bios".into(),
+                secure_boot: false,
+            },
+            network: NetworkConfig {
+                mode: "user".into(),
+                ssh_host_port: None,
+            },
+            cloud_init: CloudInitConfig::default(),
         }
     }
 
     #[test]
-    fn accepts_valid_linux_vm() { assert!(sample().validate_for_initial_backend().is_ok()); }
+    fn accepts_user_network_with_ssh_forward() {
+        let mut config = sample();
+        config.network.ssh_host_port = Some(2222);
+        assert!(config.validate_for_initial_backend().is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_network_mode() {
+        let mut config = sample();
+        config.network.mode = "bridge".into();
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::UnsupportedNetworkMode)
+        );
+    }
+
+    #[test]
+    fn rejects_ssh_forward_without_user_network() {
+        let mut config = sample();
+        config.network.mode = "none".into();
+        config.network.ssh_host_port = Some(2222);
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::SshForwardNeedsUserNetwork)
+        );
+    }
+
+    #[test]
+    fn accepts_tcg_acceleration() {
+        let mut config = sample();
+        config.hardware.acceleration = "tcg".into();
+        assert!(config.validate_for_initial_backend().is_ok());
+    }
+
+    #[test]
+    fn accepts_valid_linux_vm() {
+        assert!(sample().validate_for_initial_backend().is_ok());
+    }
 
     #[test]
     fn rejects_zero_cpu() {
         let mut c = sample();
         c.hardware.cpus = 0;
-        assert_eq!(c.validate_for_initial_backend(), Err(ConfigError::InvalidResources));
+        assert_eq!(
+            c.validate_for_initial_backend(),
+            Err(ConfigError::InvalidResources)
+        );
     }
 
     #[test]
     fn rejects_macos_on_generic_linux_backend() {
         let mut c = sample();
         c.vm.guest_os = GuestOs::Macos;
-        assert_eq!(c.validate_for_initial_backend(), Err(ConfigError::MacosBackendUnavailable));
+        assert_eq!(
+            c.validate_for_initial_backend(),
+            Err(ConfigError::MacosBackendUnavailable)
+        );
     }
 }
