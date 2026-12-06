@@ -253,3 +253,16 @@ the existing state machine, robust ongoing daemon supervision, safe shutdown
 verification, storage lifecycle management, network isolation, device policy,
 firmware/TPM provisioning, resource accounting, and integration tests against
 real guests in CI.
+
+
+## Base image
+
+The GPU base image is mirrored into this account so pulls are ours and stay digest-pinned.
+
+- Mirror: ghcr.io/vectolith/ash-prime-base:v9
+- Source digest is resolved at run time and compared after copy; the script fails on mismatch.
+- Requires GH_TOKEN with write:packages in the environment. Never commit it.
+- Layers stream registry to registry, so no local disk is consumed.
+
+    export GH_TOKEN=...
+    ./scripts/pull-base-image.sh
