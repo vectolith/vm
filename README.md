@@ -257,10 +257,11 @@ real guests in CI.
 
 ## Base image
 
-The GPU base image is mirrored into this account so pulls are ours and stay digest-pinned.
+The GPU base image is mirrored into this account so pulls are ours.
 
 - Mirror: ghcr.io/vectolith/ash-prime-base:v9
-- Source digest is resolved at run time and compared after copy; the script fails on mismatch.
+- Digest handling: the source digest is resolved at runtime, and the copied v9 digest is verified against it after the copy, so a torn or partial copy fails loudly. The tag is not pinned — v9 tracks whatever gcr.io/kaggle-gpu-images/python:latest resolved to on the day it ran.
+- To pin: SOURCE_DIGEST=sha256:<digest> ./scripts/pull-base-image.sh — the run aborts if upstream has moved.
 - Requires GH_TOKEN with write:packages in the environment. Never commit it.
 - Layers stream registry to registry, so no local disk is consumed.
 

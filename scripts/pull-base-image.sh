@@ -13,6 +13,12 @@ command -v skopeo >/dev/null || sudo apt-get install -y -qq skopeo
 echo "== resolving digest"
 DIGEST=$(skopeo inspect --format '{{.Digest}}' docker://$SRC:latest)
 echo "latest = $DIGEST"
+if [ -n "${SOURCE_DIGEST:-}" ] && [ "$DIGEST" != "$SOURCE_DIGEST" ]; then
+  echo "SOURCE_DIGEST mismatch: expected $SOURCE_DIGEST, source now $DIGEST"
+  echo "Refusing to copy — upstream moved. Re-pin deliberately."
+  exit 1
+fi
+echo "source digest: $DIGEST"
 
 echo "== login ghcr"
 printf '%s' "$GH_TOKEN" | skopeo login ghcr.io -u "$USER_GH" --password-stdin
