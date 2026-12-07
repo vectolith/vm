@@ -44,7 +44,7 @@ fi
 echo "   manifest digest verified: $SRC_DIGEST"
 
 # 2. Informational only: report if upstream :latest has moved past the pin.
-LATEST_DIGEST=sha256:$(skopeo inspect --format '{{.Digest}}' "docker://${SRC_REPO}:latest" | tr -d '\n')
+LATEST_DIGEST=sha256:$(skopeo inspect --raw "docker://${SRC_REPO}:latest" | digest_of)
 if [ "$LATEST_DIGEST" != "$PIN_DIGEST" ]; then
   echo "   note: upstream :latest is now $LATEST_DIGEST; this run still mirrors the pin"
 fi
@@ -61,7 +61,7 @@ if [ "$DST_DIGEST" != "$PIN_DIGEST" ]; then
   echo "FATAL: mirror ${DST_REPO}:${DST_TAG} is $DST_DIGEST, expected $PIN_DIGEST" >&2
   exit 1
 fi
-TAG_DIGEST=sha256:$(skopeo inspect --format '{{.Digest}}' "$DST" | tr -d '\n')
+TAG_DIGEST=sha256:$(skopeo inspect --raw "$DST" | digest_of)
 if [ "$TAG_DIGEST" != "$PIN_DIGEST" ]; then
   echo "FATAL: registry reports tag digest $TAG_DIGEST, expected $PIN_DIGEST" >&2
   exit 1
