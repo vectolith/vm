@@ -2,7 +2,7 @@
 #
 # ubuntu-tcg-devbox.sh
 #
-# Local Ubuntu 24.04 dev box using QEMU TCG (software emulation).
+# Local Ubuntu 26.04 LTS dev box using QEMU TCG (software emulation).
 # No cloud account, paid service, KVM, or nested virtualization required.
 #
 # Usage:
@@ -44,11 +44,11 @@ VM_RAM_MIB="${VM_RAM_MIB:-3072}"
 VM_SYSTEM_DISK="${VM_SYSTEM_DISK:-24G}"
 VM_WORK_DISK="${VM_WORK_DISK:-16G}"
 SSH_PORT="${SSH_PORT:-2222}"
-UBUNTU_RELEASE="${UBUNTU_RELEASE:-noble}"
-BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/${UBUNTU_RELEASE}/current/${UBUNTU_RELEASE}-server-cloudimg-amd64.img}"
-BASE="$IMAGES/ubuntu-${UBUNTU_RELEASE}-server-cloudimg-amd64.img"
+UBUNTU_VERSION="${UBUNTU_VERSION:-26.04}"
+BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/releases/${UBUNTU_VERSION}/release/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img}"
+BASE="$IMAGES/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img"
 BASE_SHA="$BASE.sha256"
-OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}.qcow2}"
+OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}-ubuntu-${UBUNTU_VERSION}.qcow2}"
 WORK_DISK="$IMAGES/${VM_NAME}-work.qcow2"
 SEED_ISO="$SEEDS/${VM_NAME}-seed.iso"
 PIDFILE="$RUN/qemu.pid"
@@ -401,7 +401,7 @@ write_files:
       echo "Started tmux session \$name"
   - path: /etc/motd
     content: |
-      Local Ubuntu 24.04 TCG dev box.
+      Local Ubuntu ${UBUNTU_VERSION} LTS TCG dev box.
       Use vm-task COMMAND ... for logged foreground tasks.
       Use tmux for interactive work; vm-task-start NAME COMMAND ... for detached tasks.
 EOF
