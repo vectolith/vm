@@ -1,0 +1,61 @@
+name: Ubuntu 26.04 TCG devbox
+
+on:
+  push:
+    branches:
+      - feat/ubuntu-26.04-tcg
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Install QEMU and cloud-init image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qemu-system-x86 qemu-utils cloud-image-utils genisoimage \
+            curl openssl socat
+
+      - name: Validate shell syntax
+        run: bash -n ubuntu-tcg-devbox.sh
+
+      - name: Check host prerequisites
+        env:
+          VM_ROOT: ${{ runner.temp }}/ubuntu-tcg-devbox
+        run: ./ubuntu-tcg-devbox.sh preflight
+
+      - name: Prepare Ubuntu 26.04 guest
+        env:
+          VM_ROOT: ${{ runner.temp }}/ubuntu-tcg-devbox
+        run: ./ubuntu-tcg-devbox.sh prepare
+
+      - name: Boot guest and wait for authenticated SSH
+        env:
+          VM_ROOT: ${{ runner.temp }}/ubuntu-tcg-devbox
+          SSH_WAIT_TIMEOUT: "1800"
+        run: |
+          set -Eeuo pipefail
+          cleanup() {
+            ./ubuntu-tcg-devbox.sh stop || true
+          }
+          trap cleanup EXIT
+          ./ubuntu-tcg-devbox.sh start --wait
+          ./ubuntu-tcg-devbox.sh verify
+          ./ubuntu-tcg-devbox.sh status
+
+      - name: Upload boot and verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-26.04-tcg-evidence
+          path: ${{ runner.temp }}/ubuntu-tcg-devbox/logs/
+          if-no-files-found: warn
+          retention-days: 14
