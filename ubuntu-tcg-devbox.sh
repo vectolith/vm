@@ -2,7 +2,7 @@
 #
 # ubuntu-tcg-devbox.sh
 #
-# Local Ubuntu 24.04 dev box using QEMU TCG (software emulation).
+# Local Ubuntu 26.04 LTS dev box using QEMU TCG (software emulation).
 # No cloud account, paid service, KVM, or nested virtualization required.
 #
 # Usage:
@@ -44,11 +44,11 @@ VM_RAM_MIB="${VM_RAM_MIB:-3072}"
 VM_SYSTEM_DISK="${VM_SYSTEM_DISK:-24G}"
 VM_WORK_DISK="${VM_WORK_DISK:-16G}"
 SSH_PORT="${SSH_PORT:-2222}"
-UBUNTU_RELEASE="${UBUNTU_RELEASE:-noble}"
-BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/${UBUNTU_RELEASE}/current/${UBUNTU_RELEASE}-server-cloudimg-amd64.img}"
-BASE="$IMAGES/ubuntu-${UBUNTU_RELEASE}-server-cloudimg-amd64.img"
+UBUNTU_VERSION="${UBUNTU_VERSION:-26.04}"
+BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/releases/${UBUNTU_VERSION}/release/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img}"
+BASE="$IMAGES/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img"
 BASE_SHA="$BASE.sha256"
-OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}.qcow2}"
+OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}-ubuntu-${UBUNTU_VERSION}.qcow2}"
 WORK_DISK="$IMAGES/${VM_NAME}-work.qcow2"
 SEED_ISO="$SEEDS/${VM_NAME}-seed.iso"
 PIDFILE="$RUN/qemu.pid"
@@ -263,6 +263,27 @@ fetch_base() {
   say "Ubuntu base image checksum verified."
 }
 
+validate_seed() {
+  # The seed is written by an unquoted heredoc, so a bare $(...) is expanded by
+  # this shell while the file is being written. That is how `for _ in $(seq 1 20)`
+  # once turned into `for _ in 1` followed by 2, 3, ... at column 1, which
+  # cloud-init rejected as "Invalid format ... while scanning a simple key" - and
+  # the guest then booted with no user and no SSH key, so the wait for SSH timed
+  # out instead of pointing at the seed. Catch it here, before boot.
+  local seed="$SEEDS/user-data" line number=0
+  [[ -s "$seed" ]] || die "cloud-init seed was not written: $seed"
+  while IFS= read -r line; do
+    number=$((number + 1))
+    case "$line" in
+      ""|\#*|" "*|"\t"*|-*|*:*) continue ;;
+      *) die "cloud-init seed line $number starts at column 1 and would break the YAML: $line" ;;
+    esac
+  done < "$seed"
+  grep -q 'for _ in \$(seq 1 20); do' "$seed" \
+    || die "cloud-init seed lost its literal loop: a command substitution was expanded while writing it"
+  say "Cloud-init seed validated: $number lines, substitutions intact."
+}
+
 ensure_ssh_key() {
   if [[ -s "$SSH_PUB" ]]; then
     say "Using existing public key: $SSH_PUB"
@@ -319,7 +340,7 @@ bootcmd:
       printf 'label: gpt\ntype=linux\n' | sfdisk -q /dev/vdb
       partprobe /dev/vdb || true
       udevadm settle || true
-      for _ in $(seq 1 20); do
+      for _ in \$(seq 1 20); do
         [ -b /dev/vdb1 ] && break
         sleep 0.25
       done
@@ -396,12 +417,12 @@ write_files:
       shift
       mkdir -p /work/logs
       logfile="/work/logs/\$(date -u +%Y%m%dT%H%M%SZ)-\${name}.log"
-      cmd="$(printf '%q ' "\$@")"
+      cmd="\$(printf '%q ' "\$@")"
       tmux new-session -d -s "\$name" "vm-task \$cmd"
       echo "Started tmux session \$name"
   - path: /etc/motd
     content: |
-      Local Ubuntu 24.04 TCG dev box.
+      Local Ubuntu ${UBUNTU_VERSION} LTS TCG dev box.
       Use vm-task COMMAND ... for logged foreground tasks.
       Use tmux for interactive work; vm-task-start NAME COMMAND ... for detached tasks.
 EOF
@@ -438,6 +459,7 @@ prepare() {
   ensure_ssh_key
   fetch_base
   write_cloud_init
+  validate_seed
 
   if [[ ! -e "$OVERLAY" ]]; then
     say "Creating system overlay (${VM_SYSTEM_DISK}) backed by immutable base image."

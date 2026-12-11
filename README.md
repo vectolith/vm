@@ -67,7 +67,7 @@ cargo build --workspace
 
 ## Try it without KVM (Ubuntu TCG devbox)
 
-`ubuntu-tcg-devbox.sh` brings up a real Ubuntu 24.04 guest with QEMU TCG
+`ubuntu-tcg-devbox.sh` brings up a real Ubuntu 26.04 LTS guest with QEMU TCG
 software emulation. It needs no KVM, no nested virtualization and no cloud
 account, so it runs on plain VMs, CI runners and containers. Everything is
 local under `$HOME/ubuntu-tcg-devbox`.
