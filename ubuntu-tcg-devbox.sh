@@ -263,6 +263,25 @@ fetch_base() {
   say "Ubuntu base image checksum verified."
 }
 
+validate_seed() {
+  # The seed is written by an unquoted heredoc, so a bare $(...) is expanded while
+  # the file is written. That is how `for _ in $(seq 1 20)` became `for _ in 1`
+  # followed by 2, 3, ... at column 1, which cloud-init rejects as an invalid YAML
+  # key - and the guest then boots with no user and no SSH key. Fail before boot.
+  local seed="$SEEDS/user-data" line number=0
+  [[ -s "$seed" ]] || die "cloud-init seed was not written: $seed"
+  while IFS= read -r line; do
+    number=$((number + 1))
+    case "$line" in
+      ""|\#*|" "*|"\t"*|-*|*:*) continue ;;
+      *) die "cloud-init seed line $number starts at column 1 and would break the YAML: $line" ;;
+    esac
+  done < "$seed"
+  grep -q 'for _ in \$(seq 1 20); do' "$seed" \
+    || die "cloud-init seed lost its literal loop: a command substitution was expanded while writing it"
+  say "Cloud-init seed validated: $number lines, substitutions intact."
+}
+
 ensure_ssh_key() {
   if [[ -s "$SSH_PUB" ]]; then
     say "Using existing public key: $SSH_PUB"
@@ -319,7 +338,7 @@ bootcmd:
       printf 'label: gpt\ntype=linux\n' | sfdisk -q /dev/vdb
       partprobe /dev/vdb || true
       udevadm settle || true
-      for _ in $(seq 1 20); do
+      for _ in \$(seq 1 20); do
         [ -b /dev/vdb1 ] && break
         sleep 0.25
       done
@@ -396,7 +415,7 @@ write_files:
       shift
       mkdir -p /work/logs
       logfile="/work/logs/\$(date -u +%Y%m%dT%H%M%SZ)-\${name}.log"
-      cmd="$(printf '%q ' "\$@")"
+      cmd="\$(printf '%q ' "\$@")\"
       tmux new-session -d -s "\$name" "vm-task \$cmd"
       echo "Started tmux session \$name"
   - path: /etc/motd
@@ -438,6 +457,7 @@ prepare() {
   ensure_ssh_key
   fetch_base
   write_cloud_init
+  validate_seed
 
   if [[ ! -e "$OVERLAY" ]]; then
     say "Creating system overlay (${VM_SYSTEM_DISK}) backed by immutable base image."
