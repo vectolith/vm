@@ -170,7 +170,9 @@ host firewall policy.
 Create and inspect QCOW2 disks through the VECTOLITH storage layer:
 
 ```sh
-vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
+sudo mkdir -p /var/lib/vectolith/vms
+sudo chown "$USER":"$USER" /var/lib/vectolith/vms
+vectolith-vm create /var/lib/vectolith/vms/linux.qcow2 40
 vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
 ```
 
@@ -223,7 +225,7 @@ vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
 vectolith-vm validate configs/linux.toml
 vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm status /run/user/1000/vectolith/example.sock
-vectolith-vm ssh /run/user/1000/vectolith/example.sock --identity-file ~/.ssh/id_ed25519
+vectolith-vm ssh /run/user/1000/vectolith/example.sock
 vectolith-vm logs /run/user/1000/vectolith/example.sock
 vectolith-vm stop /run/user/1000/vectolith/example.sock --timeout-secs 120
 vectolith-vm resize /run/user/1000/vectolith/example.sock 80
