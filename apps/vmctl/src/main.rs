@@ -34,7 +34,13 @@ enum Commands {
         #[arg(long)]
         registry: Option<PathBuf>,
     },
-    /// Create a new QCOW2 virtual disk (size in GiB).
+    /// Create a writable QCOW2 overlay backed by a verified cloud image.
+    CreateOverlay {
+        backing_image: PathBuf,
+        target: PathBuf,
+        size_gib: u64,
+    },
+    /// Create a new empty QCOW2 virtual disk (size in GiB).
     #[command(name = "create-disk")]
     CreateDisk {
         path: PathBuf,
@@ -334,6 +340,23 @@ async fn main() -> Result<()> {
             data_dir,
         } => {
             admin_list_instances(&external_subject, data_dir)?;
+        }
+        Commands::CreateOverlay {
+            backing_image,
+            target,
+            size_gib,
+        } => {
+            let bytes = size_gib
+                .checked_mul(1024_u64.pow(3))
+                .context("overlay size in GiB overflows the supported byte range")?;
+            let info =
+                vm_storage::create_qcow2_overlay_with_capacity(&backing_image, &target, bytes)?;
+            println!(
+                "Created QCOW2 overlay {} backed by {} ({} GiB virtual)",
+                info.path.display(),
+                backing_image.display(),
+                info.virtual_size_bytes / 1024_u64.pow(3)
+            );
         }
         Commands::CreateDisk { path, size_gib } => {
             let bytes = size_gib
