@@ -190,10 +190,10 @@ impl Runtime {
                 self.arch
             );
         }
-        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let (firmware, firmware_vars_template) =
             resolve_firmware_pair(self.arch).map_err(anyhow::Error::new)?;
+        Self::verify_backing_image_integrity(&config.storage.disk)?;
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
