@@ -84,20 +84,32 @@ The cache defaults to `$XDG_CACHE_HOME/vectolith-vm/ubuntu-26.04`, or
 `$HOME/.cache/vectolith-vm/ubuntu-26.04`. Override it with
 `VECTOLITH_VM_IMAGE_CACHE`.
 
+Register the verified image with the daemon's managed-image catalog. The
+catalog records its digest and re-verifies the backing image before each
+provisioning operation:
+
+```sh
+IMAGE="$(bash scripts/pull-ubuntu-26.04-cloud-image.sh x86_64 | tail -n 1)"
+vectolith-vm register-image --reference ubuntu-26.04-x86_64 --guest-os linux --path "$IMAGE" --data-dir /var/lib/vectolith-vm
+
+IMAGE="$(bash scripts/pull-ubuntu-26.04-cloud-image.sh aarch64 | tail -n 1)"
+vectolith-vm register-image --reference ubuntu-26.04-aarch64 --guest-os linux --path "$IMAGE" --data-dir /var/lib/vectolith-vm
+```
+
 Install host packages for the architecture you are running:
 
 **Ubuntu/Debian x86_64**
 
 ```sh
 sudo apt-get update
-sudo apt-get install qemu-system-x86 qemu-utils ovmf genisoimage cloud-init
+sudo apt-get install qemu-system-x86 qemu-utils ovmf genisoimage
 ```
 
 **Ubuntu/Debian AArch64**
 
 ```sh
 sudo apt-get update
-sudo apt-get install qemu-system-arm qemu-utils qemu-efi-aarch64 genisoimage cloud-init
+sudo apt-get install qemu-system-arm qemu-utils qemu-efi-aarch64 genisoimage
 ```
 
 The host and guest architectures must match. x86_64 uses Q35 and OVMF;
