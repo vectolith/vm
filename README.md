@@ -138,7 +138,8 @@ captured execution trace and does not prove that the host can boot the guest.
 
 **Execution status:** the package-install, image-download, dry-run, and guest-start
 commands in this guide are documented procedures. They were not run on a real
-x86_64 or AArch64 KVM host as part of this implementation.
+x86_64 or AArch64 KVM host as part of this implementation. The guest HTTPS probe
+is included in the manual, self-hosted-KVM E2E workflow and has not been run.
 Run the AArch64 form only on an AArch64 host:
 
 ```sh
