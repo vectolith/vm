@@ -95,9 +95,9 @@ impl CloudInitConfig {
     }
 }
 
-/// Guest networking. "user" (QEMU SLIRP) needs no host privileges and
-/// gives outbound connectivity plus optional SSH port forwarding;
-/// "none" isolates the guest completely.
+/// Guest networking. "user" (QEMU SLIRP) provides outbound NAT and optional
+/// loopback SSH forwarding; "tap" attaches to a pre-created host TAP device;
+/// "none" disables guest networking.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConfig {
     #[serde(default = "default_network_mode")]
