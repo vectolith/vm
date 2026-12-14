@@ -392,6 +392,7 @@ mod tests {
             network: NetworkConfig {
                 mode: "user".into(),
                 ssh_host_port: None,
+                tap_interface: None,
             },
             cloud_init: Default::default(),
         }
