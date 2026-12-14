@@ -80,16 +80,24 @@ file is adopted only when its format, backing image, and virtual capacity match;
 an ambiguous or mismatched target is not overwritten or deleted.
 
 This is the first executable provisioning path, not a production acceptance
-claim. The worker currently targets one Linux x86_64 KVM/QEMU host, uses BIOS
-firmware, and uses durable aggregate CPU/memory/virtual-disk admission
+claim. The worker targets the native Linux host architecture (x86_64 or AArch64),
+uses the matching QEMU binary and UEFI firmware pair, and requires usable KVM
+through `/dev/kvm`. It uses durable aggregate CPU/memory/virtual-disk admission
 reservations derived from a startup host-capacity snapshot. Those reservations
-are admission controls; runtime enforcement is applied separately through the delegated cgroup v2 hierarchy. The worker configures a memory ceiling matching the requested memory, a CPU quota matching the requested vCPU count, and a fixed 4096-process ceiling. Existing cgroups are reused only when empty; populated cgroups are not reconfigured. The daemon does not yet implement cgroup lifecycle cleanup on instance deletion, I/O throttling, guest-agent readiness, workload
-execution/isolation, managed networking, deletion/cleanup, event delivery,
-credential issuance, dynamic readiness transitions, or public-network
-TLS/rate limiting. The initial QEMU launch explicitly disables guest NICs.
-Image provenance/signature verification and complete same-UID filesystem race
-protection remain outstanding. End-to-end provisioning and crash-recovery tests on a real KVM host
-are still required before production deployment.
+are admission controls; runtime enforcement is applied separately through the
+delegated cgroup v2 hierarchy. The worker configures a memory ceiling matching
+the requested memory, a CPU quota matching the requested vCPU count, and a
+fixed 4096-process ceiling. Existing cgroups are reused only when empty;
+populated cgroups are not reconfigured. The guest NIC currently uses QEMU
+user-mode NAT for outbound connectivity; managed bridge policy, network
+isolation, and inbound service exposure are not implemented. The daemon does
+not yet implement cgroup lifecycle cleanup on instance deletion, I/O
+throttling, guest-agent readiness, workload execution/isolation, deletion
+cleanup, event delivery, credential issuance, dynamic readiness transitions,
+or public-network TLS/rate limiting. Image provenance/signature verification
+and complete same-UID filesystem race protection remain outstanding.
+End-to-end provisioning and crash-recovery tests on real KVM hosts are still
+required before production deployment.
 
 
 ## Authenticated tenant provisioning
