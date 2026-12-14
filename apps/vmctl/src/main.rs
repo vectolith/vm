@@ -404,7 +404,7 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             let mut ssh_private_key: Option<PathBuf> = None;
-            if vm.cloud_init.enabled && vm.cloud_init.ssh_authorized_keys.is_empty() {
+            if vm.cloud_init.enabled && vm.cloud_init.user_data_file.is_none() && vm.cloud_init.ssh_authorized_keys.is_empty() {
                 let key_path = pidfile.with_extension("id_ed25519");
                 if !key_path.exists() {
                     let status = std::process::Command::new("ssh-keygen")
