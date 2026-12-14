@@ -128,8 +128,10 @@ The generated NoCloud seed creates the dedicated `runner` account, installs
 the configured SSH public key, and enables first-boot root filesystem growth.
 A TOML VM configuration may set
 `cloud_init.user_data_file = "/absolute/path/to/user-data"` to replace the
-generated user-data with a complete `#cloud-config` file. Keep private keys
-outside the seed; only public keys belong in cloud-init user-data.
+generated user-data with a complete `#cloud-config` file. This is a full
+replacement: include `growpart` and `resize_rootfs` settings yourself if the
+custom image needs first-boot disk expansion. Keep private keys outside the
+seed; only public keys belong in cloud-init user-data.
 
 For an assembled command without starting a guest:
 
