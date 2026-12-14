@@ -345,9 +345,13 @@ impl Runtime {
 
     fn verify_backing_image_integrity(disk: &Path) -> Result<()> {
         let integrity_path = disk.with_extension("backing.sha256");
-        let metadata = match fs::symlink_metadata(&integrity_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        let integrity_metadata = match fs::symlink_metadata(&integrity_path) {
+            Ok(metadata) if metadata.file_type().is_file() => Some(metadata),
+            Ok(_) => bail!(
+                "backing-image integrity metadata is not a regular file: {}",
+                integrity_path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!(
@@ -357,13 +361,38 @@ impl Runtime {
                 });
             }
         };
-        if !metadata.file_type().is_file() {
+
+        let output = Command::new("qemu-img")
+            .arg("info")
+            .arg("--output=json")
+            .arg(disk)
+            .output()
+            .context("failed to inspect the boot disk; install qemu-utils")?;
+        if !output.status.success() {
             bail!(
-                "backing-image integrity metadata is not a regular file: {}",
-                integrity_path.display()
+                "qemu-img info failed while verifying backing image: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
             );
         }
+        let info: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("parsing qemu-img backing-image metadata")?;
+        let backing_name = info
+            .get("backing-filename")
+            .and_then(serde_json::Value::as_str);
 
+        let Some(metadata) = integrity_metadata else {
+            if backing_name.is_some() {
+                bail!(
+                    "QCOW2 disk has a backing image but no published checksum metadata at {}; use vectolith-vm create-overlay or the managed-image catalog",
+                    integrity_path.display()
+                );
+            }
+            return Ok(());
+        };
+        let _ = metadata;
+
+        let backing_name = backing_name
+            .context("backing-image integrity metadata exists but the QCOW2 disk has no backing file")?;
         let contents = fs::read_to_string(&integrity_path)
             .with_context(|| format!("reading {}", integrity_path.display()))?;
         let mut lines = contents.lines();
@@ -388,24 +417,6 @@ impl Runtime {
             );
         }
 
-        let output = Command::new("qemu-img")
-            .arg("info")
-            .arg("--output=json")
-            .arg(disk)
-            .output()
-            .context("failed to inspect the boot disk; install qemu-utils")?;
-        if !output.status.success() {
-            bail!(
-                "qemu-img info failed while verifying backing image: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        let info: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .context("parsing qemu-img backing-image metadata")?;
-        let backing_name = info
-            .get("backing-filename")
-            .and_then(serde_json::Value::as_str)
-            .context("integrity metadata exists but the QCOW2 disk has no backing file")?;
         let backing_path = PathBuf::from(backing_name);
         let backing_path = if backing_path.is_absolute() {
             backing_path
