@@ -307,6 +307,13 @@ pub fn resolve_firmware_pair(arch: HostArch) -> Result<(PathBuf, PathBuf), Platf
 }
 
 /// Resolve only complete firmware pairs from explicit paths.
+fn is_readable_nonempty_file(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => fs::File::open(path).is_ok(),
+        _ => false,
+    }
+}
+
 pub fn resolve_firmware_pair_from_candidates(
     arch: HostArch,
     candidates: Vec<(PathBuf, PathBuf)>,
@@ -315,7 +322,7 @@ pub fn resolve_firmware_pair_from_candidates(
     for (code_path, vars_path) in candidates {
         searched.push(code_path.clone());
         searched.push(vars_path.clone());
-        if code_path.is_file() && vars_path.is_file() {
+        if is_readable_nonempty_file(&code_path) && is_readable_nonempty_file(&vars_path) {
             return Ok((code_path, vars_path));
         }
     }
