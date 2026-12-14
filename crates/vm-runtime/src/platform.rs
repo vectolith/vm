@@ -271,7 +271,7 @@ pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformErr
 fn first_existing_file(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates
         .iter()
-        .find(|path| path.is_file())
+        .find(|path| is_readable_nonempty_file(path))
         .cloned()
 }
 
@@ -781,6 +781,20 @@ mod tests {
     fn machine_type_is_per_arch() {
         assert_eq!(HostArch::X86_64.machine_type(), "q35");
         assert_eq!(HostArch::Aarch64.machine_type(), "virt");
+    }
+
+    #[test]
+    fn firmware_resolution_rejects_empty_or_unreadable_candidates() {
+        let directory = fake_bindir("empty-firmware", &[]);
+        let empty = directory.join("empty.fd");
+        let valid = directory.join("valid.fd");
+        fs::write(&empty, b"").unwrap();
+        fs::write(&valid, b"firmware").unwrap();
+        assert_eq!(
+            first_existing_file(&[empty, valid.clone()]),
+            Some(valid)
+        );
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
