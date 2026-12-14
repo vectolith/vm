@@ -316,8 +316,6 @@ pub struct QemuConfig<'a> {
     pub memory_mib: u32,
     pub cpus: u8,
     pub ssh_host_port: u16,
-    /// True only when `kvm_gate` passed.
-    pub kvm: bool,
     pub name: &'a str,
 }
 
@@ -338,14 +336,9 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
     argv.push("-machine".into());
     argv.push(cfg.arch.machine_type().to_string());
 
-    if cfg.kvm {
-        argv.push("-enable-kvm".into());
-        argv.push("-cpu".into());
-        argv.push("host".into());
-    } else if cfg.arch == HostArch::X86_64 {
-        argv.push("-cpu".into());
-        argv.push("max".into());
-    }
+    argv.push("-enable-kvm".into());
+    argv.push("-cpu".into());
+    argv.push("host".into());
 
     if cfg.has_firmware() {
         argv.push("-drive".into());
@@ -559,6 +552,13 @@ mod tests {
             assert!(path.contains("AAVMF") || path.contains("edk2"), "{path}");
             assert!(!path.contains("OVMF"), "arm must never use x86 firmware: {path}");
         }
+        for path in HostArch::X86_64.firmware_vars_candidates() {
+            assert!(path.contains("OVMF") || path.contains("edk2"), "{path}");
+        }
+        for path in HostArch::Aarch64.firmware_vars_candidates() {
+            assert!(path.contains("AAVMF") || path.contains("edk2"), "{path}");
+            assert!(!path.contains("OVMF"), "arm must never use x86 variable store: {path}");
+        }
     }
 
     #[test]
@@ -628,7 +628,6 @@ mod tests {
             memory_mib: 4096,
             cpus: 2,
             ssh_host_port: 2222,
-            kvm: true,
             name: "gha",
         };
         let argv = build_qemu_argv(&cfg);
@@ -641,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn argv_without_kvm_never_claims_host_cpu() {
+    fn argv_always_requires_kvm_and_host_cpu() {
         let cfg = QemuConfig {
             arch: HostArch::X86_64,
             emulator: Path::new("/usr/bin/qemu-system-x86_64"),
@@ -652,12 +651,11 @@ mod tests {
             memory_mib: 2048,
             cpus: 2,
             ssh_host_port: 2222,
-            kvm: false,
             name: "gha",
         };
         let line = format_argv(&build_qemu_argv(&cfg));
-        assert!(!line.contains("-enable-kvm"), "{line}");
-        assert!(!line.contains("host"), "{line}");
+        assert!(line.contains("-enable-kvm"), "{line}");
+        assert!(line.contains("-cpu host"), "{line}");
         assert!(line.contains("-machine q35"), "{line}");
     }
 
