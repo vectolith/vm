@@ -611,6 +611,7 @@ async fn main() -> Result<()> {
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
             let path = Runtime::console_log_path(&record.pidfile);
+            println!("Serial and virtio-console log: {}", path.display());
             let logs = fs::read_to_string(&path)
                 .with_context(|| format!("reading VM console log {}", path.display()))?;
             print!("{logs}");
@@ -631,7 +632,9 @@ async fn main() -> Result<()> {
             if let Some(identity) = identity {
                 command.arg("-i").arg(identity);
             }
-            command.arg(format!("{}@127.0.0.1", record.config.cloud_init.user_or_default()));
+            let destination = format!("{}@127.0.0.1", record.config.cloud_init.user_or_default());
+            println!("Connecting to {destination} on forwarded port {port}");
+            command.arg(destination);
             let status = command.status().context("failed to launch ssh")?;
             if !status.success() {
                 bail!("ssh exited with status {status}");
