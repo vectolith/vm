@@ -284,7 +284,7 @@ vectolith-vm resize /run/user/1000/vectolith/example.sock 80
 ```
 
 `status` reports host architecture, resolved emulator, machine type, UEFI
-code and variable-store paths, disk path, KVM availability and QMP status.
+code and variable-store paths, disk path, KVM availability, whether KVM is active for the running VM, and QMP status.
 `resize` grows a stopped local QCOW2 disk only; it does not update tenant
 volume-capacity records and must not be used on daemon-managed volume-backed
 instances. The guest filesystem may require an in-guest `growpart`/filesystem
