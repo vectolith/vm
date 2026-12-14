@@ -337,6 +337,7 @@ pub struct QemuConfig<'a> {
 impl QemuConfig<'_> {
     fn has_firmware(&self) -> bool {
         !self.firmware.as_os_str().is_empty()
+            && !self.firmware_vars.as_os_str().is_empty()
     }
 }
 
@@ -360,6 +361,11 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
         argv.push(format!(
             "if=pflash,format=raw,readonly=on,file={}",
             cfg.firmware.display()
+        ));
+        argv.push("-drive".into());
+        argv.push(format!(
+            "if=pflash,format=raw,readonly=off,file={}",
+            cfg.firmware_vars.display()
         ));
     }
 
