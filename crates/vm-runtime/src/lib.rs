@@ -17,7 +17,7 @@ use tokio::{
     time::{Duration, Instant, sleep},
 };
 use vm_core::{GuestArchitecture, VmConfig};
-use crate::platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware};
+use crate::platform::{HostArch, format_argv, kvm_gate, resolve_emulator_from_path, resolve_firmware};
 
 #[derive(Debug, Clone)]
 pub struct Runtime {
@@ -31,6 +31,63 @@ impl Default for Runtime {
 }
 
 impl Runtime {
+    /// Assemble the same architecture-specific QEMU command used by startup,
+    /// without probing KVM, creating files, or launching a process.
+    pub fn dry_run(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<String> {
+        config.validate_for_initial_backend()?;
+        let guest_arch = match config.vm.architecture {
+            GuestArchitecture::X86_64 => HostArch::X86_64,
+            GuestArchitecture::Aarch64 => HostArch::Aarch64,
+        };
+        if guest_arch != self.arch {
+            bail!("guest architecture {} does not match host architecture {}", guest_arch, self.arch);
+        }
+        let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
+        let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
+        let console_log = Self::console_log_path(pidfile);
+        let mut args = vec![
+            emulator.display().to_string(),
+            "-no-user-config".into(), "-name".into(), config.vm.name.clone(),
+            "-machine".into(), format!("{},accel=kvm", self.arch.machine_type()),
+            "-drive".into(), format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()),
+            "-display".into(), "none".into(), "-cpu".into(), "host".into(),
+            "-smp".into(), config.hardware.cpus.to_string(),
+            "-m".into(), config.hardware.memory_mb.to_string(),
+            "-drive".into(), format!("file={},format=qcow2,if=virtio", config.storage.disk.display()),
+        ];
+        match config.network.mode.as_str() {
+            "none" => args.extend(["-nic".into(), "none".into()]),
+            _ => {
+                let nic = match config.network.ssh_host_port {
+                    Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
+                    None => "user,model=virtio-net-pci".into(),
+                };
+                args.extend(["-nic".into(), nic]);
+            }
+        }
+        args.extend([
+            "-device".into(), "virtio-rng-pci".into(),
+            "-device".into(), "virtio-serial-pci".into(),
+            "-chardev".into(), format!("file,id=vectolith-console,path={},append=on", console_log.display()),
+            "-device".into(), "virtconsole,chardev=vectolith-console".into(),
+            "-serial".into(), format!("file:{}", console_log.display()),
+            "-monitor".into(), "none".into(),
+            "-boot".into(), "order=c".into(),
+            "-rtc".into(), "base=utc".into(),
+        ]);
+        if config.cloud_init.enabled {
+            args.extend([
+                "-drive".into(),
+                format!("file={},format=raw,if=virtio,readonly=on", pidfile.with_extension("seed.iso").display()),
+            ]);
+        }
+        args.extend([
+            "-qmp".into(), format!("unix:{},server=on,wait=off", qmp_socket.display()),
+            "-daemonize".into(), "-pidfile".into(), pidfile.display().to_string(),
+        ]);
+        Ok(format_argv(&args))
+    }
+
     pub fn start(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<()> {
         self.start_inner(config, qmp_socket, pidfile, None)
     }
