@@ -15,5 +15,5 @@ disk = "/var/lib/vectolith/vms/linux.qcow2"
 format = "qcow2"
 
 [firmware]
-kind = "bios"
+kind = "uefi"
 secure_boot = false
