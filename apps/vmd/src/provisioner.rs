@@ -115,18 +115,23 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
 
     let arch = HostArch::detect();
     let emulator = resolve_emulator_from_path(arch).map_err(anyhow::Error::new)?;
-    for binary in [
-        emulator.as_os_str(),
-        std::ffi::OsStr::new("qemu-img"),
-        std::ffi::OsStr::new("genisoimage"),
+    for (binary, package) in [
+        (emulator.as_os_str(), arch.emulator_package()),
+        (std::ffi::OsStr::new("qemu-img"), "qemu-utils"),
+        (std::ffi::OsStr::new("genisoimage"), "genisoimage"),
     ] {
         let output = Command::new(binary)
             .arg("--version")
             .output()
-            .map_err(|error| anyhow::anyhow!("{} is unavailable: {error}", binary.to_string_lossy()))?;
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "{} is unavailable: {error}; install the {package} package",
+                    binary.to_string_lossy()
+                )
+            })?;
         if !output.status.success() {
             anyhow::bail!(
-                "{} --version failed: {}",
+                "{} --version failed (package {package}): {}",
                 binary.to_string_lossy(),
                 String::from_utf8_lossy(&output.stderr).trim()
             );
