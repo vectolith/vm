@@ -15,7 +15,7 @@
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::{os::fd::AsRawFd, path::{Path, PathBuf}};
 
 /// The host architecture, read once. Only the two the project targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,18 +224,19 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
     match fs::metadata(kvm_path) {
         Ok(meta) => {
             if !meta.is_char_device() {
-                // Best effort: std cannot test the file type beyond this on every
-                // platform, so a regular file at that path is treated as wrong.
-                if meta.is_file() || meta.is_dir() {
-                    failed.push(format!("{} exists but is not a device", kvm_path.display()));
-                }
+                failed.push(format!("{} exists but is not a character device", kvm_path.display()));
             }
         }
         Err(err) => failed.push(format!("{} does not exist ({err})", kvm_path.display())),
     }
 
     match fs::OpenOptions::new().read(true).write(true).open(kvm_path) {
-        Ok(_) => {}
+        Ok(device) => {
+            let api_version = unsafe { libc::ioctl(device.as_raw_fd(), 0xAE00) };
+            if api_version != 12 {
+                failed.push(format!("KVM_GET_API_VERSION returned {api_version}, expected 12"));
+            }
+        }
         Err(err) => failed.push(format!("{} is not readable and writable ({err})", kvm_path.display())),
     }
 
