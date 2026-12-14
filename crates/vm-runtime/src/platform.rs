@@ -217,6 +217,13 @@ pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformErr
     })
 }
 
+fn first_existing_file(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+}
+
 /// Resolves the UEFI code image for `arch`, checking the distro locations in
 /// order. The first existing file wins.
 pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
@@ -225,10 +232,8 @@ pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
         .iter()
         .map(PathBuf::from)
         .collect();
-    for path in &searched {
-        if path.is_file() {
-            return Ok(path.clone());
-        }
+    if let Some(path) = first_existing_file(&searched) {
+        return Ok(path);
     }
     Err(PlatformError::FirmwareMissing {
         arch,
@@ -601,6 +606,20 @@ mod tests {
     fn machine_type_is_per_arch() {
         assert_eq!(HostArch::X86_64.machine_type(), "q35");
         assert_eq!(HostArch::Aarch64.machine_type(), "virt");
+    }
+
+    #[test]
+    fn firmware_resolution_selects_an_injected_existing_path() {
+        let directory = fake_bindir("firmware", &[]);
+        let missing = directory.join("OVMF_CODE_2M.fd");
+        let existing = directory.join("OVMF_CODE_4M.fd");
+        fs::write(&existing, b"test firmware").unwrap();
+
+        assert_eq!(
+            first_existing_file(&[missing, existing.clone()]),
+            Some(existing)
+        );
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
