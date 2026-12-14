@@ -4,8 +4,6 @@ name: End-to-end
 # This workflow requires a trusted self-hosted x86_64 Linux runner with KVM.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
