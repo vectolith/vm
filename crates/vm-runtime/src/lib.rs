@@ -57,6 +57,14 @@ impl Runtime {
         ];
         match config.network.mode.as_str() {
             "none" => args.extend(["-nic".into(), "none".into()]),
+            "tap" => {
+                let interface = config.network.tap_interface.as_deref()
+                    .context("tap network mode requires a TAP interface")?;
+                args.extend([
+                    "-nic".into(),
+                    format!("tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"),
+                ]);
+            }
             _ => {
                 let nic = match config.network.ssh_host_port {
                     Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
@@ -164,6 +172,11 @@ impl Runtime {
         }
         let nic = match config.network.mode.as_str() {
             "none" => "none".to_string(),
+            "tap" => {
+                let interface = config.network.tap_interface.as_deref()
+                    .context("tap network mode requires a TAP interface")?;
+                format!("tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci")
+            }
             _ => match config.network.ssh_host_port {
                 Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
                 None => "user,model=virtio-net-pci".to_string(),
