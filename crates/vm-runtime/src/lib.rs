@@ -17,7 +17,7 @@ use tokio::{
     time::{Duration, Instant, sleep},
 };
 use vm_core::{GuestArchitecture, VmConfig};
-use crate::platform::{HostArch, format_argv, kvm_gate, resolve_emulator_from_path, resolve_firmware};
+use crate::platform::{HostArch, format_argv, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars};
 
 #[derive(Debug, Clone)]
 pub struct Runtime {
@@ -44,12 +44,15 @@ impl Runtime {
         }
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
+        let firmware_vars = pidfile.with_extension("vars.fd");
+        let _firmware_vars_template = resolve_firmware_vars(self.arch).map_err(anyhow::Error::new)?;
         let console_log = Self::console_log_path(pidfile);
         let mut args = vec![
             emulator.display().to_string(),
             "-no-user-config".into(), "-name".into(), config.vm.name.clone(),
             "-machine".into(), format!("{},accel=kvm", self.arch.machine_type()),
             "-drive".into(), format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()),
+            "-drive".into(), format!("if=pflash,format=raw,readonly=off,file={}", firmware_vars.display()),
             "-display".into(), "none".into(), "-cpu".into(), "host".into(),
             "-smp".into(), config.hardware.cpus.to_string(),
             "-m".into(), config.hardware.memory_mb.to_string(),
@@ -133,6 +136,7 @@ impl Runtime {
         kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
+        let firmware_vars_template = resolve_firmware_vars(self.arch).map_err(anyhow::Error::new)?;
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
@@ -161,6 +165,16 @@ impl Runtime {
             fs::create_dir_all(parent)?;
         }
 
+        let firmware_vars_path = pidfile.with_extension("vars.fd");
+        match fs::symlink_metadata(&firmware_vars_path) {
+            Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => {}
+            Ok(_) => bail!("UEFI variable store is not a non-empty regular file: {}", firmware_vars_path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::copy(&firmware_vars_template, &firmware_vars_path)
+                    .with_context(|| format!("creating per-VM UEFI variable store at {}", firmware_vars_path.display()))?;
+            }
+            Err(error) => return Err(error).context("inspecting per-VM UEFI variable store"),
+        }
         let drive = format!(
             "file={},format=qcow2,if=virtio",
             config.storage.disk.display()
@@ -191,6 +205,8 @@ impl Runtime {
             .arg(format!("{},accel=kvm", self.arch.machine_type()))
             .arg("-drive")
             .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
+            .arg("-drive")
+            .arg(format!("if=pflash,format=raw,readonly=off,file={}", firmware_vars_path.display()))
             .arg("-display")
             .arg("none")
             .arg("-cpu")
