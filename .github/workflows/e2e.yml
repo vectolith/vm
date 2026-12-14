@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf genisoimage openssh-client shellcheck
+            qemu-system-x86 qemu-utils ovmf genisoimage openssh-client curl shellcheck
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
