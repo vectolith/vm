@@ -123,6 +123,10 @@ vectolith-vm start configs/linux.toml \
 
 The output is the command assembled by the runtime code path. It is not a
 captured execution trace and does not prove that the host can boot the guest.
+
+**Execution status:** the package-install, image-download, dry-run, and guest-start
+commands in this guide are documented procedures. They were not run on a real
+x86_64 or AArch64 KVM host as part of this implementation.
 Run the AArch64 form only on an AArch64 host:
 
 ```sh
