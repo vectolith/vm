@@ -7,7 +7,7 @@ use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConf
 use vm_runtime::{
     Runtime,
     platform::{
-        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
+        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair,
     },
 };
 use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
@@ -694,13 +694,12 @@ async fn main() -> Result<()> {
                 Ok(path) => println!("QEMU emulator: {}", path.display()),
                 Err(error) => println!("QEMU emulator: unavailable ({error})"),
             }
-            match resolve_firmware(arch) {
-                Ok(path) => println!("UEFI firmware code: {}", path.display()),
-                Err(error) => println!("UEFI firmware code: unavailable ({error})"),
-            }
-            match resolve_firmware_vars(arch) {
-                Ok(path) => println!("UEFI variable-store template: {}", path.display()),
-                Err(error) => println!("UEFI variable-store template: unavailable ({error})"),
+            match resolve_firmware_pair(arch) {
+                Ok((code, vars)) => {
+                    println!("UEFI firmware code: {}", code.display());
+                    println!("UEFI variable-store template: {}", vars.display());
+                }
+                Err(error) => println!("UEFI firmware pair: unavailable ({error})"),
             }
             println!(
                 "Per-VM UEFI variable store: {}",
