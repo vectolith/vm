@@ -50,11 +50,13 @@ fi
 
 if [[ -f "$destination" ]]; then
   if printf '%s  %s\n' "$expected" "$destination" | sha256sum --check --status -; then
+    printf '%s\n' "$expected" > "${destination}.sha256.tmp"
+    mv -f "${destination}.sha256.tmp" "${destination}.sha256"
     printf '%s\n' "$destination"
     exit 0
   fi
   printf 'Cached image checksum mismatch; removing the untrusted cache entry.\n' >&2
-  rm -f "$destination"
+  rm -f "$destination" "${destination}.sha256"
 fi
 
 printf 'Downloading %s...\n' "$image"
@@ -64,5 +66,7 @@ curl --fail --location --retry 3 --silent --show-error \
 printf '%s  %s\n' "$expected" "${work_dir}/${image}" | sha256sum --check -
 install -m 0644 "${work_dir}/${image}" "${destination}.tmp"
 mv -f "${destination}.tmp" "$destination"
+printf '%s\n' "$expected" > "${destination}.sha256.tmp"
+mv -f "${destination}.sha256.tmp" "${destination}.sha256"
 printf 'Verified image cached at %s\n' "$destination"
 printf '%s\n' "$destination"
