@@ -161,6 +161,8 @@ pub enum ConfigError {
     UnsupportedAcceleration,
     #[error("unsupported machine type")]
     UnsupportedMachine,
+    #[error("only UEFI firmware is supported by the initial KVM backend")]
+    UnsupportedFirmware,
     #[error("only qcow2 disks are supported")]
     UnsupportedDiskFormat,
     #[error("disk path must be absolute")]
@@ -190,6 +192,9 @@ impl VmConfig {
         }
         if self.hardware.machine != expected_machine {
             return Err(ConfigError::UnsupportedMachine);
+        }
+        if self.firmware.kind != "uefi" {
+            return Err(ConfigError::UnsupportedFirmware);
         }
         if self.storage.format != "qcow2" {
             return Err(ConfigError::UnsupportedDiskFormat);
@@ -233,7 +238,7 @@ mod tests {
                 format: "qcow2".into(),
             },
             firmware: FirmwareConfig {
-                kind: "bios".into(),
+                kind: "uefi".into(),
                 secure_boot: false,
             },
             network: NetworkConfig {
@@ -273,9 +278,20 @@ mod tests {
     }
 
     #[test]
-    fn accepts_tcg_acceleration() {
+    fn rejects_tcg_acceleration() {
         let mut config = sample();
         config.hardware.acceleration = "tcg".into();
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::UnsupportedAcceleration)
+        );
+    }
+
+    #[test]
+    fn accepts_aarch64_with_virt_machine() {
+        let mut config = sample();
+        config.vm.architecture = GuestArchitecture::Aarch64;
+        config.hardware.machine = "virt".into();
         assert!(config.validate_for_initial_backend().is_ok());
     }
 
