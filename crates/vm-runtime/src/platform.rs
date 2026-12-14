@@ -15,7 +15,7 @@
 
 use std::fmt;
 use std::fs;
-use std::{os::fd::AsRawFd, path::{Path, PathBuf}};
+use std::{os::fd::AsRawFd, path::{Path, PathBuf}, sync::OnceLock};
 
 /// The host architecture, read once. Only the two the project targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +27,12 @@ pub enum HostArch {
 impl HostArch {
     /// Reads the host arch from the compile target.
     pub fn detect() -> Self {
-        match std::env::consts::ARCH {
+        static HOST_ARCH: OnceLock<HostArch> = OnceLock::new();
+        *HOST_ARCH.get_or_init(|| match std::env::consts::ARCH {
             "x86_64" => HostArch::X86_64,
             "aarch64" => HostArch::Aarch64,
             other => panic!("unsupported host architecture: {other}"),
-        }
+        })
     }
 
     pub fn as_str(self) -> &'static str {
