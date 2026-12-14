@@ -505,6 +505,14 @@ async fn main() -> Result<()> {
                 && vm.cloud_init.user_data_file.is_none()
                 && vm.cloud_init.ssh_authorized_keys.is_empty()
             {
+                if let Some(parent) = pidfile
+                    .parent()
+                    .filter(|path| !path.as_os_str().is_empty())
+                {
+                    fs::create_dir_all(parent).with_context(|| {
+                        format!("creating VM runtime directory {}", parent.display())
+                    })?;
+                }
                 let key_path = pidfile.with_extension("id_ed25519");
                 if !key_path.exists() {
                     let status = std::process::Command::new("ssh-keygen")
