@@ -208,8 +208,11 @@ vectolith-vm create-disk /var/lib/vectolith/vms/data.qcow2 40
 vectolith-vm inspect-disk /var/lib/vectolith/vms/linux.qcow2
 ```
 
-The overlay keeps the official cloud image as its backing file and writes guest
-changes to a separate QCOW2 file. The base image is not modified. Disk creation
+The helper stores the published digest beside the cached image. `create-overlay`
+requires that digest, records the backing path and hash, and runtime startup
+rechecks both before boot. The overlay keeps the official cloud image as its
+backing file and writes guest changes to a separate QCOW2 file. The base image
+is not modified. Disk creation
 refuses to overwrite an existing path. The storage crate invokes `qemu-img`
 directly and exposes backend-independent disk metadata to the rest of the
 workspace. It also supports read-only consistency checks and internal QCOW2
