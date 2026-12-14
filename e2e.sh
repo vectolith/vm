@@ -118,8 +118,12 @@ qemu-system-x86_64 --version | head -n 1 \
 echo "qemu path: $(command -v qemu-system-x86_64)"
 
 # -------------------------------------------------------------------- setup ---
-pkill -f 'vectolith-vmd' 2>/dev/null || true
-sleep 1
+# Do not kill arbitrary daemon processes on a shared/self-hosted runner. If
+# the selected port is already serving a daemon, fail rather than taking it
+# over or mutating another test's state.
+if curl -fsS "$BASE/health/ready" >/dev/null 2>&1; then
+  fail "a daemon is already listening at $BASE; choose another VECTOLITH_VM_E2E_PORT"
+fi
 mkdir -p "$DATA"
 chmod 700 "$DATA"
 umask 077
@@ -137,7 +141,10 @@ cleanup() {
     curl -s -X DELETE "$BASE/v1/tenants/e2e-user/instances/$IID" \
       -H "x-api-key: ${KEY:-}" >/dev/null 2>&1 || true
   fi
-  pkill -f 'vectolith-vmd' 2>/dev/null || true
+  if [ -n "${DAEMON_PID:-}" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+    kill "$DAEMON_PID" 2>/dev/null || true
+    wait "$DAEMON_PID" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ]; then
     echo
     echo "--- daemon log tail ---"
