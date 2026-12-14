@@ -16,7 +16,7 @@ use vm_runtime::{
     Runtime,
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
     platform::{
-        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
+        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair,
     },
 };
 use vm_state::{
