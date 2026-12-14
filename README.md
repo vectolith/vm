@@ -143,10 +143,20 @@ vectolith-vm start configs/linux.toml \
 The output is the command assembled by the runtime code path. It is not a
 captured execution trace and does not prove that the host can boot the guest.
 
-**Execution status:** the package-install, image-download, dry-run, and guest-start
-commands in this guide are documented procedures. They were not run on a real
-x86_64 or AArch64 KVM host as part of this implementation. The guest HTTPS probe
-is included in the manual, self-hosted-KVM E2E workflow and has not been run.
+**Verification status:** these are documented procedures, not captured test
+results. No local Cargo command was run as part of this implementation:
+`cargo fmt --all -- --check`, `cargo check --workspace --locked`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo test --workspace --locked`, and `cargo build --workspace --locked`
+remain unverified here because no local Rust toolchain/build was available.
+The README's package-install, image-download, dry-run and guest-start commands
+were not executed. Neither x86_64 nor AArch64 guest boot was tested: the target
+host has no usable `/dev/kvm` and neither architecture's QEMU system binary is
+available on its PATH. Cloud-init seed generation and first-boot account/root
+resize behavior were not boot-tested for the same reason. The QEMU user-NAT
+HTTPS probe to `api.github.com` and SSH login were not run because no guest
+was booted. `vmctl resize` was not exercised against a disposable QCOW2 test
+disk. These limitations do not change the code path's KVM-only refusal behavior.
 Run the AArch64 form only on an AArch64 host. Create its overlay from the
 matching ARM64 base image first:
 
