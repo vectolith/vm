@@ -1,14 +1,11 @@
 name: End-to-end
 
-# Runs the full customer-visible lifecycle against a real daemon and a real
-# guest: create -> ready -> SSH -> stop -> start -> delete. GitHub-hosted
-# runners have no /dev/kvm, so QEMU falls back to TCG and the guest boots
-# slowly; the job budget reflects that.
+# Runs the full customer-visible lifecycle against a real daemon and guest.
+# This workflow requires a trusted self-hosted x86_64 Linux runner with KVM.
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -20,13 +17,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  IMAGE_PATH: /home/runner/vectolith-images/ubuntu-24.04-server-cloudimg-amd64.img
-  IMAGE_URL: https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img
+  IMAGE_PATH: ${{ runner.temp }}/vectolith-images/ubuntu-26.04/x86_64/ubuntu-26.04-server-cloudimg-amd64.img
+  VECTOLITH_VM_IMAGE_CACHE: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
 
 jobs:
   lifecycle:
-    name: Instance lifecycle (TCG)
-    runs-on: ubuntu-24.04
+    name: Instance lifecycle (KVM x86_64)
+    runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 75
     steps:
       - name: Check out source
@@ -36,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            qemu-system-x86 qemu-utils genisoimage openssh-client shellcheck
+            qemu-system-x86 qemu-utils ovmf genisoimage openssh-client shellcheck
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -48,14 +45,13 @@ jobs:
         id: image-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.IMAGE_PATH }}
-          key: guest-image-noble-amd64
+          path: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
+          key: guest-image-resolute-amd64
 
       - name: Download the guest image
         if: steps.image-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$(dirname "$IMAGE_PATH")"
-          curl -fsSL --retry 3 --retry-delay 5 -o "$IMAGE_PATH" "$IMAGE_URL"
+          bash scripts/pull-ubuntu-26.04-cloud-image.sh x86_64
           qemu-img info "$IMAGE_PATH"
 
       - name: Build the workspace
