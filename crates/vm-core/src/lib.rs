@@ -319,6 +319,24 @@ mod tests {
     }
 
     #[test]
+    fn accepts_tap_network_with_a_precreated_interface() {
+        let mut config = sample();
+        config.network.mode = "tap".into();
+        config.network.tap_interface = Some("vmtap0".into());
+        assert!(config.validate_for_initial_backend().is_ok());
+    }
+
+    #[test]
+    fn rejects_tap_network_without_an_interface() {
+        let mut config = sample();
+        config.network.mode = "tap".into();
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::TapInterfaceRequired)
+        );
+    }
+
+    #[test]
     fn accepts_valid_linux_vm() {
         assert!(sample().validate_for_initial_backend().is_ok());
     }
