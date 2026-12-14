@@ -1,10 +1,7 @@
 use anyhow::Context;
 use std::{
     ffi::CString,
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::FileTypeExt},
-    },
+    os::unix::ffi::OsStrExt,
     path::PathBuf,
     process::Command,
     sync::Arc,
@@ -17,6 +14,7 @@ use vm_core::{
 };
 use vm_runtime::{
     Runtime,
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware},
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
 };
 use vm_state::{
@@ -84,25 +82,17 @@ fn total_memory_mib() -> u64 {
 }
 
 fn detect_acceleration() -> anyhow::Result<String> {
-    match std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
-    {
-        Ok(kvm) => {
-            if !kvm.metadata()?.file_type().is_char_device() {
-                return Ok("tcg".into());
-            }
-            let api_version = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xAE00) };
-            Ok(if api_version == 12 { "kvm" } else { "tcg" }.into())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("tcg".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            eprintln!("VECTOLITH VM cannot open /dev/kvm, using TCG emulation");
-            Ok("tcg".into())
-        }
-        Err(error) => Err(anyhow::anyhow!("cannot probe the KVM device: {error}")),
-    }
+    let arch = HostArch::detect();
+    resolve_emulator_from_path(arch)
+        .map_err(anyhow::Error::new)
+        .context("resolving the host QEMU emulator")?;
+    resolve_firmware(arch)
+        .map_err(anyhow::Error::new)
+        .context("resolving host UEFI firmware")?;
+    kvm_gate(std::path::Path::new("/dev/kvm"))
+        .map_err(anyhow::Error::new)
+        .context("checking required KVM access")?;
+    Ok("kvm".into())
 }
 
 /// Verify host prerequisites and create private service directories before
@@ -120,7 +110,9 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
         .context("checking the daemon sits inside a leaf of the delegated cgroup v2 subtree")?;
     println!("VECTOLITH VM daemon cgroup: {}", daemon_cgroup.display());
 
-    for binary in ["qemu-system-x86_64", "qemu-img"] {
+    let arch = HostArch::detect();
+    let emulator = resolve_emulator_from_path(arch).map_err(anyhow::Error::new)?;
+    for binary in [emulator.as_os_str(), std::ffi::OsStr::new("qemu-img")] {
         let output = Command::new(binary)
             .arg("--version")
             .output()
@@ -856,13 +848,16 @@ fn build_vm_config(
         vm: VmIdentity {
             name: format!("vct-{}", instance.id),
             uuid: instance.id.0,
-            architecture: GuestArchitecture::X86_64,
+            architecture: match HostArch::detect() {
+                HostArch::X86_64 => GuestArchitecture::X86_64,
+                HostArch::Aarch64 => GuestArchitecture::Aarch64,
+            },
             guest_os,
         },
         hardware: HardwareConfig {
             cpus: instance.spec.resources.vcpus,
             memory_mb,
-            machine: "q35".into(),
+            machine: HostArch::detect().machine_type().into(),
             acceleration: acceleration.to_owned(),
         },
         storage: StorageConfig {
@@ -870,7 +865,7 @@ fn build_vm_config(
             format: "qcow2".into(),
         },
         firmware: FirmwareConfig {
-            kind: "bios".into(),
+            kind: "uefi".into(),
             secure_boot: false,
         },
         network: vm_core::NetworkConfig {
