@@ -44,8 +44,7 @@ jobs:
           path: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
           key: guest-image-resolute-amd64
 
-      - name: Download the guest image
-        if: steps.image-cache.outputs.cache-hit != 'true'
+      - name: Verify or download the guest image
         env:
           IMAGE_PATH: ${{ runner.temp }}/vectolith-images/ubuntu-26.04/x86_64/ubuntu-26.04-server-cloudimg-amd64.img
           VECTOLITH_VM_IMAGE_CACHE: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
