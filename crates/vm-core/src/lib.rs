@@ -81,6 +81,9 @@ pub struct CloudInitConfig {
     /// reset first-boot state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// Optional complete cloud-config user-data file, read when the seed is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data_file: Option<PathBuf>,
 }
 
 impl CloudInitConfig {
@@ -88,7 +91,7 @@ impl CloudInitConfig {
         self.user
             .clone()
             .filter(|user| !user.trim().is_empty())
-            .unwrap_or_else(|| "vectolith".into())
+            .unwrap_or_else(|| "runner".into())
     }
 }
 
