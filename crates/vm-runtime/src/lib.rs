@@ -99,7 +99,6 @@ impl Runtime {
         pidfile: &Path,
     ) -> Result<String> {
         config.validate_for_initial_backend()?;
-        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
@@ -186,6 +185,7 @@ impl Runtime {
             bail!("KVM is required; TCG software emulation is disabled");
         }
         kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
+        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let (firmware, firmware_vars_template) =
             resolve_firmware_pair(self.arch).map_err(anyhow::Error::new)?;
