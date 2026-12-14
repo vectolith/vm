@@ -345,7 +345,8 @@ pub fn resize_qcow2(path: &Path, new_size_bytes: u64) -> Result<DiskInfo, Storag
     let current = inspect(path)?;
     if new_size_bytes < current.virtual_size_bytes {
         return Err(StorageError::InvalidMetadata(
-            "disk shrinking is not supported; requested size is smaller than current capacity".into(),
+            "disk shrinking is not supported; requested size is smaller than current capacity"
+                .into(),
         ));
     }
     let output = Command::new("qemu-img")
