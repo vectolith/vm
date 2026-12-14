@@ -318,103 +318,119 @@ pub fn overlay_create_argv(base: &Path, overlay: &Path, size: Option<&str>) -> V
     argv
 }
 
-/// Everything the argv builder needs, with paths injected so tests need no
-/// hardware.
+/// Complete QEMU launch configuration. Paths are injected so unit tests do
+/// not require QEMU, firmware, or KVM on the test host.
 pub struct QemuConfig<'a> {
     pub arch: HostArch,
     pub emulator: &'a Path,
     pub firmware: &'a Path,
     pub firmware_vars: &'a Path,
     pub disk: &'a Path,
-    pub seed: &'a Path,
+    pub seed: Option<&'a Path>,
     pub serial_log: &'a Path,
+    pub virtio_console_log: &'a Path,
     pub memory_mib: u32,
-    pub cpus: u8,
-    pub ssh_host_port: u16,
+    pub cpus: u32,
+    pub ssh_host_port: Option<u16>,
+    pub network_mode: &'a str,
+    pub tap_interface: Option<&'a str>,
+    pub qmp_socket: &'a Path,
+    pub pidfile: &'a Path,
     pub name: &'a str,
 }
 
-impl QemuConfig<'_> {
-    fn has_firmware(&self) -> bool {
-        !self.firmware.as_os_str().is_empty()
-            && !self.firmware_vars.as_os_str().is_empty()
-    }
-}
-
-/// Builds the full emulator argv. Arch-independent by construction: every flag
-/// below is valid on both emulators, and the two that are not (`-machine`, the
-/// cpu model) are selected from the arch.
+/// Builds the full command vector used by both startup and `--dry-run`.
+/// All device models are VirtIO and all accelerator flags are KVM-only.
 pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
-    let mut argv: Vec<String> = Vec::new();
-    argv.push(cfg.emulator.display().to_string());
-    argv.push("-name".into());
-    argv.push(cfg.name.to_string());
-    argv.push("-machine".into());
-    argv.push(cfg.arch.machine_type().to_string());
-
-    argv.push("-enable-kvm".into());
-    argv.push("-cpu".into());
-    argv.push("host".into());
-
-    if cfg.has_firmware() {
-        argv.push("-drive".into());
-        argv.push(format!(
+    let mut argv = vec![
+        cfg.emulator.display().to_string(),
+        "-no-user-config".into(),
+        "-name".into(),
+        cfg.name.to_string(),
+        "-machine".into(),
+        format!("{},accel=kvm", cfg.arch.machine_type()),
+        "-drive".into(),
+        format!(
             "if=pflash,format=raw,readonly=on,file={}",
             cfg.firmware.display()
-        ));
-        argv.push("-drive".into());
-        argv.push(format!(
+        ),
+        "-drive".into(),
+        format!(
             "if=pflash,format=raw,readonly=off,file={}",
             cfg.firmware_vars.display()
-        ));
+        ),
+        "-display".into(),
+        "none".into(),
+        "-cpu".into(),
+        "host".into(),
+        "-smp".into(),
+        cfg.cpus.to_string(),
+        "-m".into(),
+        cfg.memory_mib.to_string(),
+        "-drive".into(),
+        format!(
+            "file={},format=qcow2,if=virtio",
+            cfg.disk.display()
+        ),
+    ];
+
+    match cfg.network_mode {
+        "none" => argv.extend(["-nic".into(), "none".into()]),
+        "tap" => {
+            let interface = cfg.tap_interface.expect("validated TAP interface");
+            argv.extend([
+                "-nic".into(),
+                format!(
+                    "tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"
+                ),
+            ]);
+        }
+        _ => {
+            let nic = match cfg.ssh_host_port {
+                Some(port) => format!(
+                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
+                ),
+                None => "user,model=virtio-net-pci".into(),
+            };
+            argv.extend(["-nic".into(), nic]);
+        }
     }
 
-    argv.push("-m".into());
-    argv.push(cfg.memory_mib.to_string());
-    argv.push("-smp".into());
-    argv.push(cfg.cpus.to_string());
+    argv.extend([
+        "-device".into(),
+        "virtio-rng-pci".into(),
+        "-device".into(),
+        "virtio-serial-pci".into(),
+        "-chardev".into(),
+        format!(
+            "file,id=vectolith-console,path={},append=on",
+            cfg.virtio_console_log.display()
+        ),
+        "-device".into(),
+        "virtconsole,chardev=vectolith-console".into(),
+        "-serial".into(),
+        format!("file:{}", cfg.serial_log.display()),
+        "-monitor".into(),
+        "none".into(),
+        "-boot".into(),
+        "order=c".into(),
+        "-rtc".into(),
+        "base=utc".into(),
+    ]);
 
-    // Disk and seed: virtio everywhere, no arch-specific controller.
-    argv.push("-drive".into());
-    argv.push(format!(
-        "file={},if=virtio,format=qcow2",
-        cfg.disk.display()
-    ));
-    argv.push("-drive".into());
-    argv.push(format!(
-        "file={},if=virtio,format=raw,readonly=on",
-        cfg.seed.display()
-    ));
-
-    // User-mode NAT, plus the host-to-guest SSH forward the CLI uses.
-    argv.push("-netdev".into());
-    argv.push(format!(
-        "user,id=net0,hostfwd=tcp:127.0.0.1:{}-:22",
-        cfg.ssh_host_port
-    ));
-    argv.push("-device".into());
-    argv.push("virtio-net-pci,netdev=net0".into());
-
-    argv.push("-device".into());
-    argv.push("virtio-rng-pci".into());
-    argv.push("-device".into());
-    argv.push("virtio-serial-pci".into());
-
-    argv.push("-display".into());
-    argv.push("none".into());
-    let virtio_log = cfg.serial_log.with_extension("virtio-console.log");
-    argv.push("-chardev".into());
-    argv.push(format!(
-        "file,id=vectolith-console,path={},append=on",
-        virtio_log.display()
-    ));
-    argv.push("-device".into());
-    argv.push("virtconsole,chardev=vectolith-console".into());
-    argv.push("-serial".into());
-    argv.push(format!("file:{}", cfg.serial_log.display()));
-    argv.push("-monitor".into());
-    argv.push("none".into());
-
+    if let Some(seed) = cfg.seed {
+        argv.extend([
+            "-drive".into(),
+            format!("file={},format=raw,if=virtio,readonly=on", seed.display()),
+        ]);
+    }
+    argv.extend([
+        "-qmp".into(),
+        format!("unix:{},server=on,wait=off", cfg.qmp_socket.display()),
+        "-daemonize".into(),
+        "-pidfile".into(),
+        cfg.pidfile.display().to_string(),
+    ]);
     argv
 }
 
