@@ -15,7 +15,11 @@
 
 use std::fmt;
 use std::fs;
-use std::{os::fd::AsRawFd, path::{Path, PathBuf}, sync::OnceLock};
+use std::{
+    os::{fd::AsRawFd, unix::fs::FileTypeExt},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 /// The host architecture, read once. Only the two the project targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +263,7 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
 
     match fs::metadata(kvm_path) {
         Ok(meta) => {
-            if !meta.is_char_device() {
+            if !meta.file_type().is_char_device() {
                 failed.push(format!("{} exists but is not a character device", kvm_path.display()));
             }
         }
