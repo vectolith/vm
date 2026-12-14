@@ -87,12 +87,9 @@ fn detect_acceleration() -> anyhow::Result<String> {
     resolve_emulator_from_path(arch)
         .map_err(anyhow::Error::new)
         .context("resolving the host QEMU emulator")?;
-    resolve_firmware(arch)
+    resolve_firmware_pair(arch)
         .map_err(anyhow::Error::new)
-        .context("resolving host UEFI firmware")?;
-    resolve_firmware_vars(arch)
-        .map_err(anyhow::Error::new)
-        .context("resolving host UEFI variable-store template")?;
+        .context("resolving matching host UEFI firmware and variable-store templates")?;
     kvm_gate(std::path::Path::new("/dev/kvm"))
         .map_err(anyhow::Error::new)
         .context("checking required KVM access")?;
