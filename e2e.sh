@@ -293,6 +293,21 @@ for attempt in $(seq 1 12); do
 done
 [ "$SSH_OK" -eq 1 ] || fail "could not SSH into the guest"
 
+step "verify guest HTTPS egress to api.github.com"
+HTTPS_OK=0
+for attempt in $(seq 1 3); do
+  if ssh -i "$SSH_KEY" -p "$SSH_PORT" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
+      'python3 -c "import urllib.request; response = urllib.request.urlopen(\\"https://api.github.com/zen\\", timeout=20); assert response.status == 200; print(\\"HTTPS egress: ok\\")"'; then
+    HTTPS_OK=1
+    break
+  fi
+  echo "  HTTPS egress attempt $attempt failed; retrying"
+  sleep 5
+done
+[ "$HTTPS_OK" -eq 1 ] || fail "guest cannot reach https://api.github.com/zen"
+
 step "write a file into the workspace"
 MARKER="persist-$(date +%s)-$$"
 WROTE=0
