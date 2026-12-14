@@ -386,7 +386,7 @@ mod tests {
                 format: "qcow2".into(),
             },
             firmware: FirmwareConfig {
-                kind: "bios".into(),
+                kind: "uefi".into(),
                 secure_boot: false,
             },
             network: NetworkConfig {
