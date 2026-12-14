@@ -84,15 +84,15 @@ fn total_memory_mib() -> u64 {
 /// Missing or inaccessible KVM is fatal; there is no TCG fallback.
 fn detect_acceleration() -> anyhow::Result<String> {
     let arch = HostArch::detect();
+    kvm_gate(std::path::Path::new("/dev/kvm"))
+        .map_err(anyhow::Error::new)
+        .context("checking required KVM access")?;
     resolve_emulator_from_path(arch)
         .map_err(anyhow::Error::new)
         .context("resolving the host QEMU emulator")?;
     resolve_firmware_pair(arch)
         .map_err(anyhow::Error::new)
         .context("resolving matching host UEFI firmware and variable-store templates")?;
-    kvm_gate(std::path::Path::new("/dev/kvm"))
-        .map_err(anyhow::Error::new)
-        .context("checking required KVM access")?;
     Ok("kvm".into())
 }
 
