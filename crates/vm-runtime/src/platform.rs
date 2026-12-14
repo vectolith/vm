@@ -960,6 +960,7 @@ mod tests {
         };
         let line = format_argv(&build_qemu_argv(&cfg));
         assert!(line.contains("accel=kvm"), "{line}");
+        assert!(!line.contains("tcg"), "{line}");
         assert!(line.contains("-cpu host"), "{line}");
         assert!(line.contains("-machine q35"), "{line}");
     }
