@@ -7,7 +7,7 @@
 //! tests run on a host with no KVM and no qemu installed.
 //!
 use std::{
-    ffi::CStr,
+    ffi::{CStr, OsStr},
     fmt, fs, io,
     os::{fd::AsRawFd, unix::fs::FileTypeExt},
     path::{Path, PathBuf},
@@ -220,23 +220,17 @@ impl std::error::Error for PlatformError {}
 /// No fallback: a missing binary is an error naming the package that provides
 /// it, never a silent attempt with another emulator.
 pub fn resolve_emulator(arch: HostArch, bindir: &Path) -> Result<PathBuf, PlatformError> {
-    let candidate = bindir.join(arch.emulator_binary());
-    match fs::metadata(&candidate) {
-        Ok(meta) if meta.is_file() => Ok(candidate),
-        _ => Err(PlatformError::EmulatorMissing {
-            arch,
-            binary: arch.emulator_binary(),
-            package: arch.emulator_package(),
-            searched: bindir.to_path_buf(),
-        }),
-    }
+    resolve_emulator_in_path(arch, bindir.as_os_str())
 }
 
-/// Resolve the host-specific QEMU executable from PATH without assuming a
-/// distribution-specific installation directory.
-pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformError> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let directories: Vec<PathBuf> = std::env::split_paths(&path).collect();
+/// Resolve the selected emulator from an injected PATH value. Keeping PATH
+/// injectable makes architecture selection testable without changing process
+/// environment or requiring QEMU on the test host.
+pub fn resolve_emulator_in_path(
+    arch: HostArch,
+    path: &OsStr,
+) -> Result<PathBuf, PlatformError> {
+    let directories: Vec<PathBuf> = std::env::split_paths(path).collect();
     for directory in &directories {
         let candidate = directory.join(arch.emulator_binary());
         if let Ok(metadata) = fs::metadata(&candidate) {
@@ -265,6 +259,13 @@ pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformErr
                 .join(":"),
         ),
     })
+}
+
+/// Resolve the host-specific QEMU executable from PATH without assuming a
+/// distribution-specific installation directory.
+pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformError> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    resolve_emulator_in_path(arch, &path)
 }
 
 fn first_existing_file(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -679,6 +680,12 @@ mod tests {
         for name in binaries {
             let path = dir.join(name);
             fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("fake binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                    .expect("make fake binary executable");
+            }
         }
         dir
     }
@@ -718,6 +725,39 @@ mod tests {
             resolve_emulator(HostArch::Aarch64, &dir).unwrap().file_name().unwrap(),
             "qemu-system-aarch64"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injected_path_resolves_only_the_native_architecture_binary() {
+        let dir = fake_bindir("path-resolution", &["qemu-system-x86_64", "qemu-system-aarch64"]);
+        let path = dir.as_os_str();
+        assert_eq!(
+            resolve_emulator_in_path(HostArch::X86_64, path)
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "qemu-system-x86_64"
+        );
+        assert_eq!(
+            resolve_emulator_in_path(HostArch::Aarch64, path)
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "qemu-system-aarch64"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injected_path_rejects_non_executable_emulator_files() {
+        let dir = fake_bindir("non-executable", &[]);
+        let binary = dir.join("qemu-system-aarch64");
+        fs::write(&binary, b"not executable").unwrap();
+        let error = resolve_emulator_in_path(HostArch::Aarch64, dir.as_os_str())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("qemu-system-arm"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
 
