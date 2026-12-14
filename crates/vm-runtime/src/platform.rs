@@ -714,6 +714,32 @@ mod tests {
     }
 
     #[test]
+    fn argv_tap_network_uses_the_precreated_interface() {
+        let cfg = QemuConfig {
+            arch: HostArch::X86_64,
+            emulator: Path::new("/usr/bin/qemu-system-x86_64"),
+            firmware: Path::new("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+            firmware_vars: Path::new("/share/OVMF_VARS_4M.fd"),
+            disk: Path::new("/d/guest.qcow2"),
+            seed: None,
+            serial_log: Path::new("/d/serial.log"),
+            virtio_console_log: Path::new("/d/virtio-console.log"),
+            memory_mib: 2048,
+            cpus: 2,
+            ssh_host_port: None,
+            network_mode: "tap",
+            tap_interface: Some("vmtap0"),
+            qmp_socket: Path::new("/d/qmp.sock"),
+            pidfile: Path::new("/d/vm.pid"),
+            name: "tap-test",
+        };
+        let line = format_argv(&build_qemu_argv(&cfg));
+        assert!(line.contains("tap,ifname=vmtap0"), "{line}");
+        assert!(!line.contains("hostfwd"), "{line}");
+        assert!(!line.contains("seed.iso"), "{line}");
+    }
+
+    #[test]
     fn argv_always_requires_kvm_and_host_cpu() {
         let cfg = QemuConfig {
             arch: HostArch::X86_64,
