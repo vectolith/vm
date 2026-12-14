@@ -7,7 +7,8 @@
 //! tests run on a host with no KVM and no qemu installed.
 //!
 use std::{
-    fmt, fs,
+    ffi::CStr,
+    fmt, fs, io,
     os::{fd::AsRawFd, unix::fs::FileTypeExt},
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -21,13 +22,27 @@ pub enum HostArch {
 }
 
 impl HostArch {
-    /// Reads the host arch from the compile target.
+    /// Detects the running Linux host architecture once per process.
+    ///
+    /// uname is used instead of Rust's compile-time target constant so a
+    /// cross-compiled binary cannot silently select the wrong QEMU backend.
     pub fn detect() -> Self {
         static HOST_ARCH: OnceLock<HostArch> = OnceLock::new();
-        *HOST_ARCH.get_or_init(|| match std::env::consts::ARCH {
-            "x86_64" => HostArch::X86_64,
-            "aarch64" => HostArch::Aarch64,
-            other => panic!("unsupported host architecture: {other}"),
+        *HOST_ARCH.get_or_init(|| {
+            let mut uts = unsafe { std::mem::zeroed::<libc::utsname>() };
+            let result = unsafe { libc::uname(&mut uts) };
+            if result != 0 {
+                panic!(
+                    "failed to detect host architecture with uname: {}",
+                    io::Error::last_os_error()
+                );
+            }
+            let machine = unsafe { CStr::from_ptr(uts.machine.as_ptr()) }.to_string_lossy();
+            match machine.as_ref() {
+                "x86_64" => HostArch::X86_64,
+                "aarch64" => HostArch::Aarch64,
+                other => panic!("unsupported host architecture reported by uname: {other}"),
+            }
         })
     }
 
