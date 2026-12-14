@@ -169,7 +169,6 @@ impl Runtime {
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
         config.validate_for_initial_backend()?;
-        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
