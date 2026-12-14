@@ -1,0 +1,29 @@
+[vm]
+name = "vectolith-linux-aarch64"
+uuid = "00000000-0000-4000-8000-000000000002"
+architecture = "aarch64"
+guest_os = "linux"
+
+[hardware]
+cpus = 2
+memory_mb = 4096
+machine = "virt"
+acceleration = "kvm"
+
+[storage]
+disk = "/var/lib/vectolith/vms/linux-aarch64.qcow2"
+format = "qcow2"
+
+[firmware]
+kind = "uefi"
+secure_boot = false
+
+[network]
+mode = "user"
+ssh_host_port = 2223
+
+[cloud_init]
+enabled = true
+hostname = "vectolith-linux-aarch64"
+user = "runner"
+ssh_authorized_keys = []
