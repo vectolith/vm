@@ -336,6 +336,39 @@ pub fn verify_qcow2_overlay(
     inspect(&overlay)
 }
 
+/// Grow a QCOW2 image while it is offline. Shrinking is deliberately refused.
+pub fn resize_qcow2(path: &Path, new_size_bytes: u64) -> Result<DiskInfo, StorageError> {
+    validate_disk_path(path)?;
+    if new_size_bytes == 0 {
+        return Err(StorageError::InvalidSize);
+    }
+    let current = inspect(path)?;
+    if new_size_bytes < current.virtual_size_bytes {
+        return Err(StorageError::InvalidMetadata(
+            "disk shrinking is not supported; requested size is smaller than current capacity".into(),
+        ));
+    }
+    let output = Command::new("qemu-img")
+        .arg("resize")
+        .arg(path)
+        .arg(new_size_bytes.to_string())
+        .output()
+        .map_err(|error| StorageError::QemuImg(error.to_string()))?;
+    if !output.status.success() {
+        return Err(StorageError::QemuImg(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    let resized = inspect(path)?;
+    if resized.virtual_size_bytes != new_size_bytes {
+        return Err(StorageError::InvalidMetadata(format!(
+            "resized virtual capacity {} does not match requested {}",
+            resized.virtual_size_bytes, new_size_bytes
+        )));
+    }
+    Ok(resized)
+}
+
 /// Inspect a disk image using qemu-img's machine-readable JSON output.
 pub fn inspect(path: &Path) -> Result<DiskInfo, StorageError> {
     validate_disk_path(path)?;
