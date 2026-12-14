@@ -85,6 +85,29 @@ fn validate_authorized_key_line(key: &str) -> Result<()> {
     Ok(())
 }
 
+fn render_generated_cloud_config(hostname: &str, user: &str, keys: &[String]) -> Result<String> {
+    let mut key_lines = String::new();
+    for key in keys {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        validate_authorized_key_line(key)?;
+        key_lines.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
+    }
+    let authorized_keys = if key_lines.is_empty() {
+        "    ssh_authorized_keys: []\n".to_owned()
+    } else {
+        format!("    ssh_authorized_keys:\n{key_lines}")
+    };
+    Ok(format!(
+        "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
+        yaml_single_quoted(hostname),
+        yaml_single_quoted(user),
+        authorized_keys
+    ))
+}
+
 #[derive(Debug, Clone)]
 pub struct Runtime {
     arch: HostArch,
@@ -584,26 +607,11 @@ impl Runtime {
             if !valid_cloud_init_username(&user) {
                 bail!("cloud-init user must be a valid Linux account name");
             }
-            let mut keys = String::new();
-            for key in &config.cloud_init.ssh_authorized_keys {
-                let key = key.trim();
-                if key.is_empty() {
-                    continue;
-                }
-                validate_authorized_key_line(key)?;
-                keys.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
-            }
-            let authorized_keys = if keys.is_empty() {
-                "    ssh_authorized_keys: []\n".to_owned()
-            } else {
-                format!("    ssh_authorized_keys:\n{keys}")
-            };
-            format!(
-                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
-                yaml_single_quoted(&hostname),
-                yaml_single_quoted(&user),
-                authorized_keys
-            )
+            render_generated_cloud_config(
+                &hostname,
+                &user,
+                &config.cloud_init.ssh_authorized_keys,
+            )?
         };
         fs::write(seed_dir.join("meta-data"), meta_data)?;
         fs::write(seed_dir.join("user-data"), user_data)?;
@@ -955,6 +963,21 @@ mod cloud_init_tests {
     #[test]
     fn yaml_scalars_are_single_quoted_and_escaped() {
         assert_eq!(yaml_single_quoted("runner's vm"), "'runner''s vm'");
+    }
+
+    #[test]
+    fn generated_cloud_config_emits_a_valid_empty_key_list() {
+        let config = render_generated_cloud_config("vm-runner", "runner", &[]).unwrap();
+        assert!(config.contains("    ssh_authorized_keys: []\nruncmd:"));
+        assert!(config.contains("  - name: 'runner'"));
+        assert!(config.contains("resize_rootfs: true"));
+    }
+
+    #[test]
+    fn generated_cloud_config_quotes_authorized_keys() {
+        let keys = vec!["ssh-ed25519 QUJDREVGR0g= runner".to_owned()];
+        let config = render_generated_cloud_config("vm-runner", "runner", &keys).unwrap();
+        assert!(config.contains("    ssh_authorized_keys:\n      - 'ssh-ed25519 QUJDREVGR0g= runner'\n"));
     }
 
     #[test]
