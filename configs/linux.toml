@@ -17,3 +17,12 @@ format = "qcow2"
 [firmware]
 kind = "uefi"
 secure_boot = false
+
+[network]
+mode = "user"
+ssh_host_port = 2222
+
+[cloud_init]
+enabled = true
+hostname = "vectolith-linux"
+user = "runner"
