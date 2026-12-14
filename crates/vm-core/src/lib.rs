@@ -104,6 +104,9 @@ pub struct NetworkConfig {
     pub mode: String,
     #[serde(default)]
     pub ssh_host_port: Option<u16>,
+    /// Existing host TAP interface, used only when mode is "tap".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tap_interface: Option<String>,
 }
 
 fn default_network_mode() -> String {
@@ -115,6 +118,7 @@ impl Default for NetworkConfig {
         Self {
             mode: default_network_mode(),
             ssh_host_port: None,
+            tap_interface: None,
         }
     }
 }
@@ -173,6 +177,12 @@ pub enum ConfigError {
     UnsupportedNetworkMode,
     #[error("SSH forwarding requires network mode \"user\"")]
     SshForwardNeedsUserNetwork,
+    #[error("tap network mode requires an existing host TAP interface name")]
+    TapInterfaceRequired,
+    #[error("TAP interface name must be 1-15 ASCII letters, digits, '_', '-' or '.'")]
+    InvalidTapInterface,
+    #[error("tap_interface can only be set when network mode is \"tap\"")]
+    UnexpectedTapInterface,
 }
 
 impl VmConfig {
@@ -205,11 +215,23 @@ impl VmConfig {
         if self.vm.guest_os == GuestOs::Macos {
             return Err(ConfigError::MacosBackendUnavailable);
         }
-        if !matches!(self.network.mode.as_str(), "user" | "none") {
+        if !matches!(self.network.mode.as_str(), "user" | "none" | "tap") {
             return Err(ConfigError::UnsupportedNetworkMode);
         }
         if self.network.ssh_host_port.is_some() && self.network.mode != "user" {
             return Err(ConfigError::SshForwardNeedsUserNetwork);
+        }
+        match (self.network.mode.as_str(), self.network.tap_interface.as_deref()) {
+            ("tap", Some(name))
+                if !name.is_empty()
+                    && name.len() <= 15
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                    }) => {}
+            ("tap", Some(_)) => return Err(ConfigError::InvalidTapInterface),
+            ("tap", None) => return Err(ConfigError::TapInterfaceRequired),
+            (_, Some(_)) => return Err(ConfigError::UnexpectedTapInterface),
+            _ => {}
         }
         Ok(())
     }
@@ -244,6 +266,7 @@ mod tests {
             network: NetworkConfig {
                 mode: "user".into(),
                 ssh_host_port: None,
+                tap_interface: None,
             },
             cloud_init: CloudInitConfig::default(),
         }
