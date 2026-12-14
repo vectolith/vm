@@ -102,8 +102,8 @@ treated as a hard inconsistency rather than silently recreated.
 The daemon now requires `VECTOLITH_VM_CGROUP_ROOT` to identify a service-owned
 delegated cgroup v2 subtree. Preflight validates that cpu, memory, and pids
 controllers are available and enabled before readiness can be established; this
-requirement applies whether the accelerator is KVM or TCG, since resource
-isolation is independent of emulation mode. Each provisioned instance receives a
+requirement applies to the KVM-only execution backend; TCG software emulation
+is not supported by the daemon. Each provisioned instance receives a
 deterministic UUID-named cgroup with a memory ceiling equal to its guest RAM plus
 the fixed QEMU host-memory overhead, a CPU quota equal to its requested vCPU
 count, a 100 ms quota period, and a 4096-process ceiling.
