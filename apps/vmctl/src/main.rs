@@ -4,7 +4,10 @@ use std::{env, fs, path::PathBuf, time::Duration};
 
 use uuid::Uuid;
 use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConfig};
-use vm_runtime::Runtime;
+use vm_runtime::{
+    Runtime,
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware},
+};
 use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
 
 #[derive(Parser)]
@@ -20,6 +23,7 @@ enum Commands {
         config: PathBuf,
     },
     /// Create a new QCOW2 virtual disk (size in GiB).
+    #[command(name = "create", alias = "create-disk")]
     CreateDisk {
         path: PathBuf,
         size_gib: u64,
@@ -65,6 +69,9 @@ enum Commands {
         pidfile: PathBuf,
         #[arg(long)]
         registry: Option<PathBuf>,
+        /// Print the exact assembled QEMU command without creating files or launching it.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Hot-attach an additional QCOW2 disk to a running VM.
     AttachDisk {
@@ -91,7 +98,31 @@ enum Commands {
     },
     Status {
         qmp_socket: PathBuf,
+        #[arg(long)]
+        registry: Option<PathBuf>,
     },
+    /// Print the serial and virtio-console log for a registered VM.
+    Logs {
+        qmp_socket: PathBuf,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    /// Open an SSH session to a registered VM's forwarded guest port.
+    Ssh {
+        qmp_socket: PathBuf,
+        #[arg(long)]
+        identity_file: Option<PathBuf>,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    /// Grow a stopped VM's QCOW2 disk (size in GiB).
+    Resize {
+        qmp_socket: PathBuf,
+        size_gib: u64,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    #[command(name = "stop", alias = "shutdown")]
     Shutdown {
         qmp_socket: PathBuf,
         #[arg(long, default_value_t = 120)]
@@ -364,9 +395,14 @@ async fn main() -> Result<()> {
             qmp_socket,
             pidfile,
             registry: registry_path,
+            dry_run,
         } => {
             let mut vm = load_config(&config)?;
             vm.validate_for_initial_backend()?;
+            if dry_run {
+                println!("{}", runtime.dry_run(&vm, &qmp_socket, &pidfile)?);
+                return Ok(());
+            }
             let mut ssh_private_key: Option<PathBuf> = None;
             if vm.cloud_init.enabled && vm.cloud_init.ssh_authorized_keys.is_empty() {
                 let key_path = pidfile.with_extension("id_ed25519");
@@ -541,11 +577,76 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Status { qmp_socket } => {
-            println!(
-                "{}",
-                Runtime::qmp_command(&qmp_socket, "query-status").await?
-            );
+        Commands::Status { qmp_socket, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            let arch = HostArch::detect();
+            println!("Host architecture: {arch}");
+            println!("Machine type: {}", arch.machine_type());
+            match resolve_emulator_from_path(arch) {
+                Ok(path) => println!("QEMU emulator: {}", path.display()),
+                Err(error) => println!("QEMU emulator: unavailable ({error})"),
+            }
+            match resolve_firmware(arch) {
+                Ok(path) => println!("UEFI firmware: {}", path.display()),
+                Err(error) => println!("UEFI firmware: unavailable ({error})"),
+            }
+            println!("Disk: {}", record.config.storage.disk.display());
+            match kvm_gate(std::path::Path::new("/dev/kvm")) {
+                Ok(()) => println!("KVM use: available (required)"),
+                Err(error) => println!("KVM use: unavailable ({error})"),
+            }
+            println!("QMP status: {}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
+        }
+        Commands::Logs { qmp_socket, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            let path = Runtime::console_log_path(&record.pidfile);
+            let logs = fs::read_to_string(&path)
+                .with_context(|| format!("reading VM console log {}", path.display()))?;
+            print!("{logs}");
+        }
+        Commands::Ssh { qmp_socket, identity_file, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            let port = record.config.network.ssh_host_port
+                .context("VM has no SSH host port forwarding configured")?;
+            let identity = identity_file.or_else(|| {
+                let candidate = record.pidfile.with_extension("id_ed25519");
+                candidate.is_file().then_some(candidate)
+            });
+            let mut command = std::process::Command::new("ssh");
+            command.arg("-p").arg(port.to_string());
+            if let Some(identity) = identity {
+                command.arg("-i").arg(identity);
+            }
+            command.arg(format!("{}@127.0.0.1", record.config.cloud_init.user_or_default()));
+            let status = command.status().context("failed to launch ssh")?;
+            if !status.success() {
+                bail!("ssh exited with status {status}");
+            }
+        }
+        Commands::Resize { qmp_socket, size_gib, registry: registry_path } => {
+            let registry = open_registry(registry_path)?;
+            let record = registry.list()?.into_iter()
+                .find(|item| item.qmp_socket == qmp_socket)
+                .context("VM not found in registry for this QMP socket")?;
+            if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping)
+                || Runtime::is_running(&record.pidfile, &record.qmp_socket)?
+            {
+                bail!("VM disk resize requires the VM to be stopped");
+            }
+            let bytes = size_gib.checked_mul(1024_u64.pow(3))
+                .context("disk size in GiB overflows the supported byte range")?;
+            let info = vm_storage::resize_qcow2(&record.config.storage.disk, bytes)?;
+            println!("Resized {} to {} GiB virtual capacity", info.path.display(), info.virtual_size_bytes / 1024_u64.pow(3));
+            println!("The guest filesystem may require an in-guest growpart/resize operation.");
         }
         Commands::Shutdown {
             qmp_socket,
