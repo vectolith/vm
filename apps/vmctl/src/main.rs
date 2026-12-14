@@ -500,6 +500,7 @@ async fn main() -> Result<()> {
                 println!("{}", runtime.dry_run(&vm, &qmp_socket, &pidfile)?);
                 return Ok(());
             }
+            kvm_gate(std::path::Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
             let mut ssh_private_key: Option<PathBuf> = None;
             if vm.cloud_init.enabled
                 && vm.cloud_init.user_data_file.is_none()
