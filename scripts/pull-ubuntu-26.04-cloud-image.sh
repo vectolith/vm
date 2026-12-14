@@ -42,7 +42,7 @@ printf 'Fetching the official Ubuntu %s SHA256SUMS manifest...\n' "$RELEASE"
 curl --fail --location --retry 3 --silent --show-error \
   "${RELEASE_URL}/SHA256SUMS" -o "${work_dir}/SHA256SUMS"
 
-expected="$(awk -v name="$image" '$2 == "*" name || $2 == name { print $1; exit }' "${work_dir}/SHA256SUMS")"
+expected="$(awk -v name="$image" '$2 == ("*" name) || $2 == name { print $1; exit }' "${work_dir}/SHA256SUMS")"
 if [[ ! "$expected" =~ ^[[:xdigit:]]{64}$ ]]; then
   printf 'No valid published SHA-256 entry for %s in the official manifest.\n' "$image" >&2
   exit 1
