@@ -86,7 +86,7 @@ impl Runtime {
             "-boot".into(), "order=c".into(),
             "-rtc".into(), "base=utc".into(),
         ]);
-        if config.cloud_init.enabled {
+        if config.cloud_init.enabled || config.cloud_init.user_data_file.is_some() {
             args.extend([
                 "-drive".into(),
                 format!("file={},format=raw,if=virtio,readonly=on", pidfile.with_extension("seed.iso").display()),
@@ -408,6 +408,9 @@ impl Runtime {
             .unwrap_or_else(|| config.vm.uuid.to_string());
         let meta_data = format!("instance-id: {instance_id}\nlocal-hostname: {hostname}\n");
         let user_data = if let Some(path) = &config.cloud_init.user_data_file {
+            if !path.is_absolute() {
+                bail!("cloud-init override path must be absolute: {}", path.display());
+            }
             let metadata = fs::symlink_metadata(path)
                 .with_context(|| format!("inspecting cloud-init override {}", path.display()))?;
             if !metadata.file_type().is_file() {
