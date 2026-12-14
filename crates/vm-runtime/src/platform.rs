@@ -687,11 +687,16 @@ mod tests {
             firmware: Path::new("/usr/share/AAVMF/AAVMF_CODE.fd"),
             firmware_vars: Path::new("/usr/share/AAVMF/AAVMF_VARS.fd"),
             disk: Path::new("/d/guest.qcow2"),
-            seed: Path::new("/d/seed.iso"),
+            seed: Some(Path::new("/d/seed.iso")),
             serial_log: Path::new("/d/serial.log"),
+            virtio_console_log: Path::new("/d/virtio-console.log"),
             memory_mib: 4096,
             cpus: 2,
-            ssh_host_port: 2222,
+            ssh_host_port: Some(2222),
+            network_mode: "user",
+            tap_interface: None,
+            qmp_socket: Path::new("/d/qmp.sock"),
+            pidfile: Path::new("/d/vm.pid"),
             name: "gha",
         };
         let argv = build_qemu_argv(&cfg);
@@ -716,15 +721,20 @@ mod tests {
             firmware: Path::new("/usr/share/OVMF/OVMF_CODE_4M.fd"),
             firmware_vars: Path::new("/usr/share/OVMF/OVMF_VARS_4M.fd"),
             disk: Path::new("/d/guest.qcow2"),
-            seed: Path::new("/d/seed.iso"),
+            seed: Some(Path::new("/d/seed.iso")),
             serial_log: Path::new("/d/serial.log"),
+            virtio_console_log: Path::new("/d/virtio-console.log"),
             memory_mib: 2048,
             cpus: 2,
-            ssh_host_port: 2222,
+            ssh_host_port: Some(2222),
+            network_mode: "user",
+            tap_interface: None,
+            qmp_socket: Path::new("/d/qmp.sock"),
+            pidfile: Path::new("/d/vm.pid"),
             name: "gha",
         };
         let line = format_argv(&build_qemu_argv(&cfg));
-        assert!(line.contains("-enable-kvm"), "{line}");
+        assert!(line.contains("accel=kvm"), "{line}");
         assert!(line.contains("-cpu host"), "{line}");
         assert!(line.contains("-machine q35"), "{line}");
     }
