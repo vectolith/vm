@@ -32,12 +32,14 @@ for daemon configuration and health endpoints.
 
 ## Initial scope
 
-- Linux x86_64 host with KVM available through `/dev/kvm`
-- QEMU as the initial virtual-machine monitor
+- Linux x86_64 or AArch64 host with usable KVM access through `/dev/kvm`
+- Architecture-matched QEMU: `qemu-system-x86_64` on x86_64 and `qemu-system-aarch64` on AArch64
+- x86_64 guests use Q35 + OVMF; AArch64 guests use `virt` + AAVMF
+- KVM is mandatory. TCG software emulation is disabled and there is no automatic fallback.
 - QMP over a Unix-domain socket for machine control
 - Declarative TOML VM configuration
 - Rust workspace and native `vectolith-vm` CLI
-- Linux guests first; Windows guest compatibility is a planned target
+- Ubuntu 26.04 Linux cloud images for both supported architectures
 
 macOS guests are not supported by the generic Linux-host backend. Any future
 macOS capability must be separately designed for compliant Apple-branded
@@ -45,13 +47,13 @@ hardware and applicable Apple licensing terms.
 
 ## Requirements
 
-- Linux x86_64
+- Linux x86_64 or AArch64
 - Rust stable toolchain
-- `qemu-system-x86_64`
-- `qemu-img`
-- KVM enabled and accessible to the invoking user (optional for the CLI and
-  the TCG dev box; the daemon falls back to TCG emulation when `/dev/kvm` is
-  unavailable)
+- KVM enabled and readable/writable by the invoking user at `/dev/kvm`
+- `qemu-img` from `qemu-utils`
+- x86_64: `qemu-system-x86` and `ovmf`
+- AArch64: `qemu-system-arm` and `qemu-efi-aarch64`
+- `genisoimage` when cloud-init seed generation is enabled
 - An existing QCOW2 disk image
 - For the service daemon: a delegated cgroup v2 subtree with the `cpu`,
   `memory` and `pids` controllers enabled (see [Run the service daemon](#run-the-service-daemon))
@@ -65,49 +67,62 @@ cargo test --workspace
 cargo build --workspace
 ```
 
-## Try it without KVM (Ubuntu TCG devbox)
+## Ubuntu 26.04 cloud images
 
-`ubuntu-tcg-devbox.sh` brings up a real Ubuntu 24.04 guest with QEMU TCG
-software emulation. It needs no KVM, no nested virtualization and no cloud
-account, so it runs on plain VMs, CI runners and containers. Everything is
-local under `$HOME/ubuntu-tcg-devbox`.
-
-```sh
-./ubuntu-tcg-devbox.sh deps        # report missing host tools
-./ubuntu-tcg-devbox.sh preflight   # check host, disk and SSH key
-./ubuntu-tcg-devbox.sh prepare     # download base image, build disks and seed
-./ubuntu-tcg-devbox.sh start --wait # boot, wait for a real SSH banner
-./ubuntu-tcg-devbox.sh verify      # seven checks inside the guest
-./ubuntu-tcg-devbox.sh ssh         # interactive shell as the guest user
-./ubuntu-tcg-devbox.sh logs        # serial console output
-./ubuntu-tcg-devbox.sh stop
-```
-
-Defaults are 2 vCPU, 3072 MiB RAM, a 24 GiB system disk and a 16 GiB `/work`
-disk, with guest SSH forwarded to `127.0.0.1:2222`. Override with
-`VM_CPUS`, `VM_RAM_MIB`, `VM_SYSTEM_DISK`, `VM_WORK_DISK`, `SSH_PORT`
-or `VM_ROOT`.
+The image helper downloads the official Ubuntu 26.04 server cloud image for
+the selected host architecture, reads the published `SHA256SUMS` manifest,
+and verifies the downloaded image before placing it in the local cache.
+A cached image is re-verified against the current published manifest before
+it is reused.
 
 ```sh
-VM_CPUS=4 VM_RAM_MIB=6144 ./ubuntu-tcg-devbox.sh prepare
+bash scripts/pull-ubuntu-26.04-cloud-image.sh x86_64
+bash scripts/pull-ubuntu-26.04-cloud-image.sh aarch64
 ```
+
+The cache defaults to `$XDG_CACHE_HOME/vectolith-vm/ubuntu-26.04`, or
+`$HOME/.cache/vectolith-vm/ubuntu-26.04`. Override it with
+`VECTOLITH_VM_IMAGE_CACHE`.
+
+Install host packages for the architecture you are running:
+
+**Ubuntu/Debian x86_64**
 
 ```sh
-./ubuntu-tcg-devbox.sh snapshot before-upgrade   # snapshot the system overlay
-./ubuntu-tcg-devbox.sh discard-overlay           # roll back to the base image
-./ubuntu-tcg-devbox.sh destroy --purge           # remove every artifact
+sudo apt-get update
+sudo apt-get install qemu-system-x86 qemu-utils ovmf genisoimage cloud-init
 ```
 
-Measured on a 2 vCPU host without KVM: first boot reaches a working SSH
-session in about 144 seconds, later boots in about 164 seconds, and `verify`
-passes all seven checks. TCG emulates every guest instruction in software, so
-guest CPU work is roughly an order of magnitude slower than native. Use this
-to validate images, cloud-init and provisioning on hosts where KVM is not
-available; use the KVM backend for real workloads.
+**Ubuntu/Debian AArch64**
 
-`/work` is partitioned and formatted once. Later boots mount it as-is, so data
-survives reboots and `discard-overlay`; only `destroy` removes it.
+```sh
+sudo apt-get update
+sudo apt-get install qemu-system-arm qemu-utils qemu-efi-aarch64 genisoimage cloud-init
+```
 
+The host and guest architectures must match. x86_64 uses Q35 and OVMF;
+AArch64 uses `virt` and AAVMF. The runtime refuses to start if the matching
+QEMU binary, firmware, or usable KVM device is missing. It does not fall back
+to TCG.
+
+The generated NoCloud seed creates the dedicated `runner` account, installs
+the configured SSH public key, and enables first-boot root filesystem growth.
+A TOML VM configuration may set
+`cloud_init.user_data_file = "/absolute/path/to/user-data"` to replace the
+generated user-data with a complete `#cloud-config` file. Keep private keys
+outside the seed; only public keys belong in cloud-init user-data.
+
+For an assembled command without starting a guest:
+
+```sh
+vectolith-vm start configs/linux.toml \
+  --qmp-socket /run/user/1000/vectolith/example.sock \
+  --pidfile /run/user/1000/vectolith/example.pid \
+  --dry-run
+```
+
+The output is the command assembled by the runtime code path. It is not a
+captured execution trace and does not prove that the host can boot the guest.
 ## Storage management
 
 Create and inspect QCOW2 disks through the VECTOLITH storage layer:
@@ -242,17 +257,16 @@ This repository is an early development foundation, not a production-ready
 virtualization service. The service daemon performs startup reconciliation,
 exposes health endpoints, and serves an authenticated tenant API: provisioning,
 instance and operation reads, tenant-scoped API keys and idempotent requests.
-The daemon now runs on KVM hosts and, when `/dev/kvm` is unavailable, on QEMU
-TCG software emulation, so it can be evaluated on ordinary VMs, CI runners and
-containers. The contract is documented in [HTTP API](docs/http-api.md) and
+The daemon runs on x86_64 and AArch64 Linux hosts when the matching QEMU
+binary, UEFI firmware and usable `/dev/kvm` are available. It refuses startup
+when KVM is missing or inaccessible; TCG software emulation is not used. The contract is documented in [HTTP API](docs/http-api.md) and
 [openapi.yaml](openapi.yaml), with a dependency-free Python client under
 `examples/python`.
 
-Still outstanding: lifecycle control endpoints (start, stop, delete) on top of
-the existing state machine, robust ongoing daemon supervision, safe shutdown
+Still outstanding: robust ongoing daemon supervision, safe shutdown
 verification, storage lifecycle management, network isolation, device policy,
-firmware/TPM provisioning, resource accounting, and integration tests against
-real guests in CI.
+TPM provisioning, resource accounting, full guest image/boot integration tests,
+and end-to-end verification on both x86_64 and AArch64 KVM hosts.
 
 
 ## Base image
