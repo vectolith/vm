@@ -784,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn firmware_resolution_rejects_empty_or_unreadable_candidates() {
+    fn firmware_resolution_rejects_empty_candidates() {
         let directory = fake_bindir("empty-firmware", &[]);
         let empty = directory.join("empty.fd");
         let valid = directory.join("valid.fd");
