@@ -715,7 +715,16 @@ async fn main() -> Result<()> {
                 Err(error) => println!("KVM device access: unavailable ({error})"),
             }
             println!("Registry status: {}", record.status.as_str());
-            if Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
+            let running = Runtime::is_running(&record.pidfile, &record.qmp_socket)?;
+            println!(
+                "KVM use: {}",
+                if running && record.config.hardware.acceleration == "kvm" {
+                    "active (QEMU launched with accel=kvm)"
+                } else {
+                    "not active"
+                }
+            );
+            if running {
                 println!(
                     "QMP status: {}",
                     Runtime::qmp_command(&qmp_socket, "query-status").await?
