@@ -6,7 +6,7 @@ use uuid::Uuid;
 use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConfig};
 use vm_runtime::{
     Runtime,
-    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware},
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
 };
 use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
 
@@ -590,9 +590,14 @@ async fn main() -> Result<()> {
                 Err(error) => println!("QEMU emulator: unavailable ({error})"),
             }
             match resolve_firmware(arch) {
-                Ok(path) => println!("UEFI firmware: {}", path.display()),
-                Err(error) => println!("UEFI firmware: unavailable ({error})"),
+                Ok(path) => println!("UEFI firmware code: {}", path.display()),
+                Err(error) => println!("UEFI firmware code: unavailable ({error})"),
             }
+            match resolve_firmware_vars(arch) {
+                Ok(path) => println!("UEFI variable-store template: {}", path.display()),
+                Err(error) => println!("UEFI variable-store template: unavailable ({error})"),
+            }
+            println!("Per-VM UEFI variable store: {}", record.pidfile.with_extension("vars.fd").display());
             println!("Disk: {}", record.config.storage.disk.display());
             match kvm_gate(std::path::Path::new("/dev/kvm")) {
                 Ok(()) => println!("KVM use: available (required)"),
