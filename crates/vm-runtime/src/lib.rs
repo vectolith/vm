@@ -169,6 +169,7 @@ impl Runtime {
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
         config.validate_for_initial_backend()?;
+        kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
@@ -180,10 +181,6 @@ impl Runtime {
                 self.arch
             );
         }
-        if config.hardware.acceleration != "kvm" {
-            bail!("KVM is required; TCG software emulation is disabled");
-        }
-        kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
         Self::verify_backing_image_integrity(&config.storage.disk)?;
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let (firmware, firmware_vars_template) =
