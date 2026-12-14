@@ -196,22 +196,27 @@ host firewall policy.
 
 ## Storage management
 
-Create and inspect QCOW2 disks through the VECTOLITH storage layer:
+Create a bootable QCOW2 overlay from the verified cloud image, and use
+`create-disk` for empty data disks:
 
 ```sh
+BASE_IMAGE="$(bash scripts/pull-ubuntu-26.04-cloud-image.sh x86_64 | tail -n 1)"
 sudo mkdir -p /var/lib/vectolith/vms
 sudo chown "$USER":"$USER" /var/lib/vectolith/vms
-vectolith-vm create-disk /var/lib/vectolith/vms/linux.qcow2 40
-vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
+vectolith-vm create-overlay "$BASE_IMAGE" /var/lib/vectolith/vms/linux.qcow2 40
+vectolith-vm create-disk /var/lib/vectolith/vms/data.qcow2 40
+vectolith-vm inspect-disk /var/lib/vectolith/vms/linux.qcow2
 ```
 
-Disk creation refuses to overwrite an existing path. The storage crate invokes
-`qemu-img` directly and exposes backend-independent disk metadata to the rest
-of the workspace. It also supports read-only consistency checks and internal
-QCOW2 snapshot operations:
+The overlay keeps the official cloud image as its backing file and writes guest
+changes to a separate QCOW2 file. The base image is not modified. Disk creation
+refuses to overwrite an existing path. The storage crate invokes `qemu-img`
+directly and exposes backend-independent disk metadata to the rest of the
+workspace. It also supports read-only consistency checks and internal QCOW2
+snapshot operations:
 
 ```sh
-vectolith-vm check-disk /var/lib/vectolith-vm/disks/linux.qcow2
+vectolith-vm check-disk /var/lib/vectolith/vms/linux.qcow2
 vectolith-vm snapshot-create /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade
 vectolith-vm snapshot-create /var/lib/vectolith-vm/disks/linux.qcow2 before-upgrade --registry /path/to/registry.json
 vectolith-vm snapshot-list /var/lib/vectolith-vm/disks/linux.qcow2
@@ -246,8 +251,8 @@ External snapshot chains remain future work.
 
 ## Validate and run
 
-Edit the matching architecture config and set its disk path. Create a new
-QCOW2 disk if needed, then validate and start the VM:
+Use the bootable overlay at the path configured in `configs/linux.toml`, then
+validate, register and start the VM:
 
 ```sh
 vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
