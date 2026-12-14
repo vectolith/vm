@@ -926,6 +926,16 @@ mod tests {
     }
 
     #[test]
+    fn kvm_gate_checks_the_kernel_api_version_on_character_devices() {
+        let error = kvm_gate(Path::new("/dev/null")).unwrap_err().to_string();
+        assert!(error.contains("KVM is required"), "{error}");
+        assert!(
+            error.contains("KVM_GET_API_VERSION returned"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn kvm_gate_refuses_a_regular_file() {
         let dir = fake_bindir("kvm-file", &["not-a-device"]);
         let path = dir.join("not-a-device");
