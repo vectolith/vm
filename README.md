@@ -215,20 +215,27 @@ External snapshot chains remain future work.
 
 ## Validate and run
 
-Edit `configs/linux.toml` for your host paths, then:
+Edit the matching architecture config and set its disk path. Create a new
+QCOW2 disk if needed, then validate and start the VM:
 
 ```sh
+vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
 vectolith-vm validate configs/linux.toml
 vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm status /run/user/1000/vectolith/example.sock
-vectolith-vm shutdown /run/user/1000/vectolith/example.sock --timeout-secs 120
-# Explicit forced power-off (not a guest OS shutdown):
-vectolith-vm force-stop /run/user/1000/vectolith/example.sock
-# Reconcile registry state with live QEMU processes:
-vectolith-vm reconcile
-# Explicit forced power-off (not a guest OS shutdown):
-vectolith-vm force-stop /run/user/1000/vectolith/example.sock --timeout-secs 15
+vectolith-vm ssh /run/user/1000/vectolith/example.sock --identity-file ~/.ssh/id_ed25519
+vectolith-vm logs /run/user/1000/vectolith/example.sock
+vectolith-vm stop /run/user/1000/vectolith/example.sock --timeout-secs 120
+vectolith-vm resize /run/user/1000/vectolith/example.sock 80
 ```
+
+`status` reports host architecture, resolved emulator, machine type, UEFI
+code and variable-store paths, disk path, KVM availability and QMP status.
+`resize` grows a stopped QCOW2 disk only; the guest filesystem may require an
+in-guest `growpart`/filesystem resize after the next boot. The generated
+first-boot cloud-init configuration enables root filesystem growth on initial
+boot. Use `force-stop` only for an explicitly forced power-off; it can cause
+guest data loss.
 
 ## VM registry
 
