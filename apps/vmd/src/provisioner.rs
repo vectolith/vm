@@ -872,6 +872,7 @@ fn build_vm_config(
         network: vm_core::NetworkConfig {
             mode: "user".into(),
             ssh_host_port,
+            tap_interface: None,
         },
         cloud_init: vm_core::CloudInitConfig {
             enabled: !instance.spec.ssh_authorized_keys.is_empty(),
