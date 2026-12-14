@@ -41,6 +41,11 @@ for daemon configuration and health endpoints.
 - Rust workspace and native `vectolith-vm` CLI
 - Ubuntu 26.04 Linux cloud images for both supported architectures
 
+The separate `ubuntu-tcg-devbox.sh` script is an explicitly invoked local
+developer utility. It does not participate in `vm-runtime` or daemon startup,
+is never selected as a fallback, and is not a substitute for KVM integration
+testing or CI guest-boot acceptance.
+
 macOS guests are not supported by the generic Linux-host backend. Any future
 macOS capability must be separately designed for compliant Apple-branded
 hardware and applicable Apple licensing terms.
