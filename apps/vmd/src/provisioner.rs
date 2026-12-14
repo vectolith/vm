@@ -561,7 +561,8 @@ async fn resolve_root_disk(
     let verify_disk = disk.clone();
     tokio::task::spawn_blocking(move || verify_qcow2_overlay(&verify_disk, &backing, capacity))
         .await??;
-    ensure_backing_integrity_metadata(&disk, &image.backing_path, &image.sha256)?;
+    let integrity_backing = image.backing_path.canonicalize()?;
+    ensure_backing_integrity_metadata(&disk, &integrity_backing, &image.sha256)?;
     let attached = tenancy.attach_volume(volume_id, instance_id)?;
     let port = tenancy.allocate_volume_ssh_port(volume_id)?;
     tenancy.bind_instance_ssh_port(instance_id, port)?;
