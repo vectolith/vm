@@ -346,13 +346,53 @@ async fn main() -> Result<()> {
             target,
             size_gib,
         } => {
+            let checksum_path = PathBuf::from(format!("{}.sha256", backing_image.display()));
+            let expected = fs::read_to_string(&checksum_path).with_context(|| {
+                format!(
+                    "missing published SHA-256 sidecar {}; run the Ubuntu image helper first",
+                    checksum_path.display()
+                )
+            })?;
+            let expected = expected.trim();
+            if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                bail!("invalid published SHA-256 sidecar: {}", checksum_path.display());
+            }
+            let backing_image = fs::canonicalize(&backing_image)
+                .context("resolving verified cloud image path")?;
+            let actual = vm_state::sha256_file(&backing_image)?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                bail!(
+                    "cloud image checksum mismatch for {}; refusing to create boot overlay",
+                    backing_image.display()
+                );
+            }
+            let integrity_path = target.with_extension("backing.sha256");
+            if fs::symlink_metadata(&integrity_path).is_ok() {
+                bail!(
+                    "backing integrity metadata already exists at {}; refusing to overwrite",
+                    integrity_path.display()
+                );
+            }
             let bytes = size_gib
                 .checked_mul(1024_u64.pow(3))
                 .context("overlay size in GiB overflows the supported byte range")?;
-            let info =
-                vm_storage::create_qcow2_overlay_with_capacity(&backing_image, &target, bytes)?;
+            let info = vm_storage::create_qcow2_overlay_with_capacity(
+                &backing_image,
+                &target,
+                bytes,
+            )?;
+            let integrity = format!("{}\n{}\n", backing_image.display(), expected);
+            if let Err(error) = fs::write(&integrity_path, integrity) {
+                let _ = fs::remove_file(&target);
+                return Err(error).with_context(|| {
+                    format!(
+                        "writing backing-image integrity metadata {}",
+                        integrity_path.display()
+                    )
+                });
+            }
             println!(
-                "Created QCOW2 overlay {} backed by {} ({} GiB virtual)",
+                "Created verified QCOW2 overlay {} backed by {} ({} GiB virtual)",
                 info.path.display(),
                 backing_image.display(),
                 info.virtual_size_bytes / 1024_u64.pow(3)
