@@ -176,7 +176,7 @@ Create and inspect QCOW2 disks through the VECTOLITH storage layer:
 ```sh
 sudo mkdir -p /var/lib/vectolith/vms
 sudo chown "$USER":"$USER" /var/lib/vectolith/vms
-vectolith-vm create /var/lib/vectolith/vms/linux.qcow2 40
+vectolith-vm create-disk /var/lib/vectolith/vms/linux.qcow2 40
 vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
 ```
 
@@ -227,6 +227,7 @@ QCOW2 disk if needed, then validate and start the VM:
 ```sh
 vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
 vectolith-vm validate configs/linux.toml
+vectolith-vm create configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm start configs/linux.toml --qmp-socket /run/user/1000/vectolith/example.sock --pidfile /run/user/1000/vectolith/example.pid
 vectolith-vm status /run/user/1000/vectolith/example.sock
 vectolith-vm ssh /run/user/1000/vectolith/example.sock
