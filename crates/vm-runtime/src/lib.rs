@@ -593,11 +593,16 @@ impl Runtime {
                 validate_authorized_key_line(key)?;
                 keys.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
             }
+            let authorized_keys = if keys.is_empty() {
+                "    ssh_authorized_keys: []\n".to_owned()
+            } else {
+                format!("    ssh_authorized_keys:\n{keys}")
+            };
             format!(
-                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
+                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
                 yaml_single_quoted(&hostname),
                 yaml_single_quoted(&user),
-                keys
+                authorized_keys
             )
         };
         fs::write(seed_dir.join("meta-data"), meta_data)?;
