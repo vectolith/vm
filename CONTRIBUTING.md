@@ -4,7 +4,8 @@
 
 - Rust, at the version pinned in `rust-toolchain.toml`
 - `rustfmt` and `clippy` components
-- `qemu-system-x86_64` and `qemu-img` for runtime and storage work
+- Architecture-matched QEMU (`qemu-system-x86_64` or `qemu-system-aarch64`), `qemu-img`, and matching OVMF/AAVMF firmware for runtime work
+- A usable `/dev/kvm` for guest boot tests; unit tests do not require KVM or QEMU
 - `shellcheck` for the dev box script
 
 ## Before opening a pull request
