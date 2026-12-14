@@ -536,7 +536,7 @@ impl Runtime {
             .arg(seed_dir.join("user-data"))
             .arg(seed_dir.join("meta-data"))
             .status()
-            .context("failed to run genisoimage for the cloud-init seed")?;
+            .context("failed to run genisoimage for the cloud-init seed; install the genisoimage package")?;
         if !status.success() {
             bail!("genisoimage failed to build the cloud-init seed ISO");
         }
