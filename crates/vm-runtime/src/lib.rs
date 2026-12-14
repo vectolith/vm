@@ -47,11 +47,11 @@ fn valid_cloud_init_username(value: &str) -> bool {
         && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
         && bytes[1..]
             .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'_' | b'-'))
 }
 
 fn validate_authorized_key_line(key: &str) -> Result<()> {
-    if key.is_empty() || key.contains(['\\n', '\\r']) || key.chars().any(char::is_control) {
+    if key.is_empty() || key.contains('\n') || key.contains('\r') || key.chars().any(char::is_control) {
         bail!("SSH authorized key must be a single printable line");
     }
     let mut fields = key.split_whitespace();
@@ -520,7 +520,7 @@ impl Runtime {
                 continue;
             }
             validate_authorized_key_line(key)?;
-            keys.push_str(&format!("      - {}\\n", yaml_single_quoted(key)));
+            keys.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
         }
         let instance_id = config
             .cloud_init
@@ -536,7 +536,7 @@ impl Runtime {
             bail!("cloud-init instance-id contains unsupported characters");
         }
         let meta_data = format!(
-            "instance-id: {}\\nlocal-hostname: {}\\n",
+            "instance-id: {}\nlocal-hostname: {}\n",
             yaml_single_quoted(&instance_id),
             yaml_single_quoted(&hostname)
         );
@@ -557,7 +557,7 @@ impl Runtime {
             contents
         } else {
             format!(
-                "#cloud-config\\nhostname: {}\\nmanage_etc_hosts: true\\nssh_pwauth: false\\ngrowpart:\\n  mode: auto\\n  devices: ['/']\\n  ignore_rootfs_disabled: false\\nresize_rootfs: true\\nusers:\\n  - name: {}\\n    shell: /bin/bash\\n    sudo: ALL=(ALL) NOPASSWD:ALL\\n    lock_passwd: true\\n    ssh_authorized_keys:\\n{}runcmd:\\n  - [ systemctl, enable, --now, ssh ]\\n",
+                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_rootfs_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
                 yaml_single_quoted(&hostname),
                 yaml_single_quoted(&user),
                 keys
