@@ -6,13 +6,6 @@
 //! probes hardware except through the explicit functions below, so the unit
 //! tests run on a host with no KVM and no qemu installed.
 //!
-//! NOT COMPILED: this file has never been built or tested. There is no Rust
-//! toolchain on the host that wrote it (no cargo, rustc or rustup, no network
-//! to install one), so `cargo fmt`, `clippy`, `build` and `test` have not run
-//! against it. Treat it as a patch to review and compile, not as working code.
-//!
-//! Copyright (c) 2026 vectolith
-
 use std::fmt;
 use std::fs;
 use std::{
@@ -384,9 +377,20 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
     argv.push("-device".into());
     argv.push("virtio-serial-pci".into());
 
-    argv.push("-nographic".into());
+    argv.push("-display".into());
+    argv.push("none".into());
+    let virtio_log = cfg.serial_log.with_extension("virtio-console.log");
+    argv.push("-chardev".into());
+    argv.push(format!(
+        "file,id=vectolith-console,path={},append=on",
+        virtio_log.display()
+    ));
+    argv.push("-device".into());
+    argv.push("virtconsole,chardev=vectolith-console".into());
     argv.push("-serial".into());
     argv.push(format!("file:{}", cfg.serial_log.display()));
+    argv.push("-monitor".into());
+    argv.push("none".into());
 
     argv
 }
@@ -641,6 +645,8 @@ mod tests {
         assert!(line.contains("-machine virt"), "{line}");
         assert!(line.contains("-cpu host"), "{line}");
         assert!(line.contains("virtio-net-pci"), "{line}");
+        assert!(line.contains("AAVMF_VARS.fd"), "{line}");
+        assert!(line.contains("virtconsole"), "{line}");
         assert!(!line.contains("q35"), "x86 machine type leaked into arm: {line}");
         assert!(!line.contains("hda"), "{line}");
     }
