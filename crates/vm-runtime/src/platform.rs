@@ -86,6 +86,39 @@ impl HostArch {
         }
     }
 
+    /// Matching UEFI code and variable-store template pairs. Keep these
+    /// ordered together: OVMF 2 MiB and 4 MiB variable stores are not
+    /// interchangeable, and secure-boot variants must not be mixed.
+    pub fn firmware_pairs(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            HostArch::X86_64 => &[
+                (
+                    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+                    "/usr/share/OVMF/OVMF_VARS_4M.fd",
+                ),
+                ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+                (
+                    "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+                    "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+                ),
+            ],
+            HostArch::Aarch64 => &[
+                (
+                    "/usr/share/AAVMF/AAVMF_CODE.fd",
+                    "/usr/share/AAVMF/AAVMF_VARS.fd",
+                ),
+                (
+                    "/usr/share/AAVMF/AAVMF_CODE.ms.fd",
+                    "/usr/share/AAVMF/AAVMF_VARS.ms.fd",
+                ),
+                (
+                    "/usr/share/edk2/aarch64/QEMU_EFI.fd",
+                    "/usr/share/edk2/aarch64/QEMU_VARS.fd",
+                ),
+            ],
+        }
+    }
+
     /// Writable UEFI variable-store templates, copied per VM before first boot.
     pub fn firmware_vars_candidates(self) -> &'static [&'static str] {
         match self {
@@ -243,6 +276,26 @@ pub fn resolve_firmware_from_candidates(
 ) -> Result<PathBuf, PlatformError> {
     if let Some(path) = first_existing_file(&searched) {
         return Ok(path);
+    }
+    Err(PlatformError::FirmwareMissing {
+        arch,
+        package: arch.firmware_package(),
+        searched,
+    })
+}
+
+/// Resolve a matching UEFI code image and writable variable-store template.
+/// Never combine files from different firmware layouts.
+pub fn resolve_firmware_pair(arch: HostArch) -> Result<(PathBuf, PathBuf), PlatformError> {
+    let mut searched = Vec::new();
+    for (code, vars) in arch.firmware_pairs() {
+        let code_path = PathBuf::from(code);
+        let vars_path = PathBuf::from(vars);
+        searched.push(code_path.clone());
+        searched.push(vars_path.clone());
+        if code_path.is_file() && vars_path.is_file() {
+            return Ok((code_path, vars_path));
+        }
     }
     Err(PlatformError::FirmwareMissing {
         arch,
@@ -635,6 +688,19 @@ mod tests {
             Some(existing)
         );
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn firmware_pairs_never_mix_layouts() {
+        for (code, vars) in HostArch::X86_64.firmware_pairs() {
+            assert!(code.contains("OVMF") || code.contains("edk2"), "{code}");
+            assert!(vars.contains("OVMF") || vars.contains("edk2"), "{vars}");
+            assert!(code.contains("4M") == vars.contains("4M"), "{code} / {vars}");
+        }
+        for (code, vars) in HostArch::Aarch64.firmware_pairs() {
+            assert!(code.contains("AAVMF") || code.contains("edk2"), "{code}");
+            assert!(vars.contains("AAVMF") || vars.contains("edk2"), "{vars}");
+        }
     }
 
     #[test]
