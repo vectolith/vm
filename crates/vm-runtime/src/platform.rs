@@ -298,10 +298,21 @@ pub fn resolve_firmware_from_candidates(
 /// Resolve a matching UEFI code image and writable variable-store template.
 /// Never combine files from different firmware layouts.
 pub fn resolve_firmware_pair(arch: HostArch) -> Result<(PathBuf, PathBuf), PlatformError> {
+    let candidates = arch
+        .firmware_pairs()
+        .iter()
+        .map(|(code, vars)| (PathBuf::from(code), PathBuf::from(vars)))
+        .collect();
+    resolve_firmware_pair_from_candidates(arch, candidates)
+}
+
+/// Resolve only complete firmware pairs from explicit paths.
+pub fn resolve_firmware_pair_from_candidates(
+    arch: HostArch,
+    candidates: Vec<(PathBuf, PathBuf)>,
+) -> Result<(PathBuf, PathBuf), PlatformError> {
     let mut searched = Vec::new();
-    for (code, vars) in arch.firmware_pairs() {
-        let code_path = PathBuf::from(code);
-        let vars_path = PathBuf::from(vars);
+    for (code_path, vars_path) in candidates {
         searched.push(code_path.clone());
         searched.push(vars_path.clone());
         if code_path.is_file() && vars_path.is_file() {
@@ -697,6 +708,31 @@ mod tests {
         assert_eq!(
             first_existing_file(&[missing, existing.clone()]),
             Some(existing)
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn firmware_pair_resolution_skips_incomplete_pairs() {
+        let directory = fake_bindir("firmware-pairs", &[]);
+        let code_4m = directory.join("OVMF_CODE_4M.fd");
+        let vars_4m = directory.join("OVMF_VARS_4M.fd");
+        let code_generic = directory.join("OVMF_CODE.fd");
+        let vars_generic = directory.join("OVMF_VARS.fd");
+        fs::write(&code_4m, b"code-4m").unwrap();
+        fs::write(&code_generic, b"code").unwrap();
+        fs::write(&vars_generic, b"vars").unwrap();
+
+        assert_eq!(
+            resolve_firmware_pair_from_candidates(
+                HostArch::X86_64,
+                vec![
+                    (code_4m.clone(), vars_4m),
+                    (code_generic.clone(), vars_generic.clone()),
+                ]
+            )
+            .unwrap(),
+            (code_generic, vars_generic)
         );
         let _ = fs::remove_dir_all(directory);
     }
