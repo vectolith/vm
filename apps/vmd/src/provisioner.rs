@@ -878,6 +878,7 @@ fn build_vm_config(
             user: Some("runner".into()),
             ssh_authorized_keys: instance.spec.ssh_authorized_keys.clone(),
             instance_id: cloud_init_instance_id,
+            user_data_file: None,
         },
     };
     config.validate_for_initial_backend()?;
