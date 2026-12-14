@@ -165,7 +165,7 @@ pub enum ConfigError {
     UnsupportedAcceleration,
     #[error("unsupported machine type")]
     UnsupportedMachine,
-    #[error("only UEFI firmware is supported by the initial KVM backend")]
+    #[error("the initial KVM backend supports UEFI without secure boot only")]
     UnsupportedFirmware,
     #[error("only qcow2 disks are supported")]
     UnsupportedDiskFormat,
@@ -203,7 +203,7 @@ impl VmConfig {
         if self.hardware.machine != expected_machine {
             return Err(ConfigError::UnsupportedMachine);
         }
-        if self.firmware.kind != "uefi" {
+        if self.firmware.kind != "uefi" || self.firmware.secure_boot {
             return Err(ConfigError::UnsupportedFirmware);
         }
         if self.storage.format != "qcow2" {
@@ -333,6 +333,16 @@ mod tests {
         assert_eq!(
             config.validate_for_initial_backend(),
             Err(ConfigError::TapInterfaceRequired)
+        );
+    }
+
+    #[test]
+    fn rejects_secure_boot_until_firmware_variables_are_provisioned_for_it() {
+        let mut config = sample();
+        config.firmware.secure_boot = true;
+        assert_eq!(
+            config.validate_for_initial_backend(),
+            Err(ConfigError::UnsupportedFirmware)
         );
     }
 
