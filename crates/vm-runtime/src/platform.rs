@@ -227,11 +227,20 @@ fn first_existing_file(candidates: &[PathBuf]) -> Option<PathBuf> {
 /// Resolves the UEFI code image for `arch`, checking the distro locations in
 /// order. The first existing file wins.
 pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
-    let searched: Vec<PathBuf> = arch
+    let searched = arch
         .firmware_candidates()
         .iter()
         .map(PathBuf::from)
-        .collect();
+        .collect::<Vec<_>>();
+    resolve_firmware_from_candidates(arch, searched)
+}
+
+/// Resolve firmware against explicit candidates so architecture selection can
+/// be tested without relying on the host's installed UEFI packages.
+pub fn resolve_firmware_from_candidates(
+    arch: HostArch,
+    searched: Vec<PathBuf>,
+) -> Result<PathBuf, PlatformError> {
     if let Some(path) = first_existing_file(&searched) {
         return Ok(path);
     }
@@ -245,15 +254,21 @@ pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
 /// Resolves the writable UEFI variable-store template for the selected host
 /// architecture.
 pub fn resolve_firmware_vars(arch: HostArch) -> Result<PathBuf, PlatformError> {
-    let searched: Vec<PathBuf> = arch
+    let searched = arch
         .firmware_vars_candidates()
         .iter()
         .map(PathBuf::from)
-        .collect();
-    for path in &searched {
-        if path.is_file() {
-            return Ok(path.clone());
-        }
+        .collect::<Vec<_>>();
+    resolve_firmware_vars_from_candidates(arch, searched)
+}
+
+/// Resolve the variable-store template against explicit candidates.
+pub fn resolve_firmware_vars_from_candidates(
+    arch: HostArch,
+    searched: Vec<PathBuf>,
+) -> Result<PathBuf, PlatformError> {
+    if let Some(path) = first_existing_file(&searched) {
+        return Ok(path);
     }
     Err(PlatformError::FirmwareMissing {
         arch,
@@ -619,6 +634,34 @@ mod tests {
             first_existing_file(&[missing, existing.clone()]),
             Some(existing)
         );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn firmware_and_variable_store_resolution_use_injected_arch_paths() {
+        let directory = fake_bindir("firmware-injected", &[]);
+        let arm_code = directory.join("AAVMF_CODE.fd");
+        let arm_vars = directory.join("AAVMF_VARS.fd");
+        fs::write(&arm_code, b"code").unwrap();
+        fs::write(&arm_vars, b"vars").unwrap();
+
+        assert_eq!(
+            resolve_firmware_from_candidates(
+                HostArch::Aarch64,
+                vec![directory.join("missing.fd"), arm_code.clone()]
+            )
+            .unwrap(),
+            arm_code
+        );
+        assert_eq!(
+            resolve_firmware_vars_from_candidates(
+                HostArch::Aarch64,
+                vec![arm_vars.clone()]
+            )
+            .unwrap(),
+            arm_vars
+        );
+
         let _ = fs::remove_dir_all(directory);
     }
 
