@@ -885,3 +885,32 @@ impl Runtime {
         Self::wait_for_exit(pidfile, qmp_socket, timeout).await
     }
 }
+
+
+#[cfg(test)]
+mod cloud_init_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_init_hostname_and_username_validation_is_strict() {
+        assert!(valid_cloud_init_hostname("runner-01.example.internal"));
+        assert!(!valid_cloud_init_hostname("bad host"));
+        assert!(!valid_cloud_init_hostname("bad..host"));
+        assert!(valid_cloud_init_username("runner"));
+        assert!(valid_cloud_init_username("_worker-1"));
+        assert!(!valid_cloud_init_username("Runner"));
+        assert!(!valid_cloud_init_username("runner:root"));
+    }
+
+    #[test]
+    fn yaml_scalars_are_single_quoted_and_escaped() {
+        assert_eq!(yaml_single_quoted("runner's vm"), "'runner''s vm'");
+    }
+
+    #[test]
+    fn authorized_key_validation_rejects_multiline_yaml_injection() {
+        assert!(validate_authorized_key_line("ssh-ed25519 QUJDREVGR0g= runner").is_ok());
+        assert!(validate_authorized_key_line("ssh-ed25519 QUJDREVGR0g=\\nruncmd:").is_err());
+        assert!(validate_authorized_key_line("ssh-ed25519 not-base64! runner").is_err());
+    }
+}
