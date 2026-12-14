@@ -15,7 +15,9 @@ use vm_core::{
 use vm_runtime::{
     Runtime,
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
-    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
+    platform::{
+        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
+    },
 };
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
@@ -34,8 +36,6 @@ pub struct HostProfile {
     pub acceleration: String,
 }
 
-/// Select the mandatory KVM accelerator. Missing or inaccessible KVM is fatal;
-/// the daemon never falls back to QEMU TCG software emulation.
 /// Read a positive integer override from the environment.
 fn capacity_override(variable: &str) -> anyhow::Result<Option<u64>> {
     let Some(raw) = std::env::var_os(variable) else {
@@ -80,6 +80,8 @@ fn total_memory_mib() -> u64 {
         .unwrap_or(0)
 }
 
+/// Select the architecture-matched QEMU and UEFI stack, then require KVM.
+/// Missing or inaccessible KVM is fatal; there is no TCG fallback.
 fn detect_acceleration() -> anyhow::Result<String> {
     let arch = HostArch::detect();
     resolve_emulator_from_path(arch)
