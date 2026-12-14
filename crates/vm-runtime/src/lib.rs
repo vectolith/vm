@@ -17,8 +17,8 @@ use tokio::{
     time::{Duration, Instant, sleep},
 };
 use crate::platform::{
-    HostArch, format_argv, kvm_gate, resolve_emulator_from_path, resolve_firmware,
-    resolve_firmware_vars,
+    HostArch, QemuConfig, build_qemu_argv, format_argv, kvm_gate,
+    resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
 };
 use vm_core::{GuestArchitecture, VmConfig};
 
@@ -65,104 +65,31 @@ impl Runtime {
         let firmware_vars = pidfile.with_extension("vars.fd");
         let console_log = Self::console_log_path(pidfile);
         let virtio_console_log = Self::virtio_console_log_path(pidfile);
-
-        let mut args = vec![
-            emulator.display().to_string(),
-            "-no-user-config".into(),
-            "-name".into(),
-            config.vm.name.clone(),
-            "-machine".into(),
-            format!("{},accel=kvm", self.arch.machine_type()),
-            "-drive".into(),
-            format!(
-                "if=pflash,format=raw,readonly=on,file={}",
-                firmware.display()
-            ),
-            "-drive".into(),
-            format!(
-                "if=pflash,format=raw,readonly=off,file={}",
-                firmware_vars.display()
-            ),
-            "-display".into(),
-            "none".into(),
-            "-cpu".into(),
-            "host".into(),
-            "-smp".into(),
-            config.hardware.cpus.to_string(),
-            "-m".into(),
-            config.hardware.memory_mb.to_string(),
-            "-drive".into(),
-            format!(
-                "file={},format=qcow2,if=virtio",
-                config.storage.disk.display()
-            ),
-        ];
-
-        match config.network.mode.as_str() {
-            "none" => args.extend(["-nic".into(), "none".into()]),
-            "tap" => {
-                let interface = config
-                    .network
-                    .tap_interface
-                    .as_deref()
-                    .context("tap network mode requires a TAP interface")?;
-                args.extend([
-                    "-nic".into(),
-                    format!(
-                        "tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"
-                    ),
-                ]);
-            }
-            _ => {
-                let nic = match config.network.ssh_host_port {
-                    Some(port) => format!(
-                        "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
-                    ),
-                    None => "user,model=virtio-net-pci".into(),
-                };
-                args.extend(["-nic".into(), nic]);
-            }
-        }
-
-        args.extend([
-            "-device".into(),
-            "virtio-rng-pci".into(),
-            "-device".into(),
-            "virtio-serial-pci".into(),
-            "-chardev".into(),
-            format!(
-                "file,id=vectolith-console,path={},append=on",
-                virtio_console_log.display()
-            ),
-            "-device".into(),
-            "virtconsole,chardev=vectolith-console".into(),
-            "-serial".into(),
-            format!("file:{}", console_log.display()),
-            "-monitor".into(),
-            "none".into(),
-            "-boot".into(),
-            "order=c".into(),
-            "-rtc".into(),
-            "base=utc".into(),
-        ]);
-
-        if config.cloud_init.enabled || config.cloud_init.user_data_file.is_some() {
-            args.extend([
-                "-drive".into(),
-                format!(
-                    "file={},format=raw,if=virtio,readonly=on",
-                    pidfile.with_extension("seed.iso").display()
-                ),
-            ]);
-        }
-        args.extend([
-            "-qmp".into(),
-            format!("unix:{},server=on,wait=off", qmp_socket.display()),
-            "-daemonize".into(),
-            "-pidfile".into(),
-            pidfile.display().to_string(),
-        ]);
-        Ok(format_argv(&args))
+        let seed_path = pidfile.with_extension("seed.iso");
+        let seed = if config.cloud_init.enabled || config.cloud_init.user_data_file.is_some() {
+            Some(seed_path.as_path())
+        } else {
+            None
+        };
+        let qemu = QemuConfig {
+            arch: self.arch,
+            emulator: &emulator,
+            firmware: &firmware,
+            firmware_vars: &firmware_vars,
+            disk: &config.storage.disk,
+            seed,
+            serial_log: &console_log,
+            virtio_console_log: &virtio_console_log,
+            memory_mib: config.hardware.memory_mb,
+            cpus: config.hardware.cpus,
+            ssh_host_port: config.network.ssh_host_port,
+            network_mode: &config.network.mode,
+            tap_interface: config.network.tap_interface.as_deref(),
+            qmp_socket,
+            pidfile,
+            name: &config.vm.name,
+        };
+        Ok(format_argv(&build_qemu_argv(&qemu)))
     }
 
     pub fn start(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<()> {
@@ -253,96 +180,36 @@ impl Runtime {
             }
             Err(error) => return Err(error).context("inspecting per-VM UEFI variable store"),
         }
-        let drive = format!(
-            "file={},format=qcow2,if=virtio",
-            config.storage.disk.display()
-        );
-        let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
+        let seed = if config.cloud_init.enabled || config.cloud_init.user_data_file.is_some() {
+            Some(Self::write_cloud_init_seed(config, pidfile)?)
+        } else {
+            None
+        };
         let console_log = Self::console_log_path(pidfile);
         let virtio_console_log = Self::virtio_console_log_path(pidfile);
-        if let Some(parent) = console_log.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
-        }
-        let nic = match config.network.mode.as_str() {
-            "none" => "none".to_string(),
-            "tap" => {
-                let interface = config
-                    .network
-                    .tap_interface
-                    .as_deref()
-                    .context("tap network mode requires a TAP interface")?;
-                format!(
-                    "tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"
-                )
-            }
-            _ => match config.network.ssh_host_port {
-                Some(port) => format!(
-                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
-                ),
-                None => "user,model=virtio-net-pci".to_string(),
-            },
+        let qemu = QemuConfig {
+            arch: self.arch,
+            emulator: &emulator,
+            firmware: &firmware,
+            firmware_vars: &firmware_vars_path,
+            disk: &config.storage.disk,
+            seed: seed.as_deref(),
+            serial_log: &console_log,
+            virtio_console_log: &virtio_console_log,
+            memory_mib: config.hardware.memory_mb,
+            cpus: config.hardware.cpus,
+            ssh_host_port: config.network.ssh_host_port,
+            network_mode: &config.network.mode,
+            tap_interface: config.network.tap_interface.as_deref(),
+            qmp_socket,
+            pidfile,
+            name: &config.vm.name,
         };
-        let mut command = Command::new(&emulator);
-        command
-            .arg("-no-user-config")
-            .arg("-name")
-            .arg(&config.vm.name)
-            .arg("-machine")
-            .arg(format!("{},accel=kvm", self.arch.machine_type()))
-            .arg("-drive")
-            .arg(format!(
-                "if=pflash,format=raw,readonly=on,file={}",
-                firmware.display()
-            ))
-            .arg("-drive")
-            .arg(format!(
-                "if=pflash,format=raw,readonly=off,file={}",
-                firmware_vars_path.display()
-            ))
-            .arg("-display")
-            .arg("none")
-            .arg("-cpu")
-            .arg("host")
-            .arg("-smp")
-            .arg(config.hardware.cpus.to_string())
-            .arg("-m")
-            .arg(config.hardware.memory_mb.to_string())
-            .arg("-drive")
-            .arg(drive)
-            .arg("-nic")
-            .arg(&nic)
-            .arg("-device")
-            .arg("virtio-rng-pci")
-            .arg("-device")
-            .arg("virtio-serial-pci")
-            .arg("-chardev")
-            .arg(format!(
-                "file,id=vectolith-console,path={},append=on",
-                virtio_console_log.display()
-            ))
-            .arg("-device")
-            .arg("virtconsole,chardev=vectolith-console")
-            .arg("-serial")
-            .arg(format!("file:{}", console_log.display()))
-            .arg("-monitor")
-            .arg("none")
-            .arg("-boot")
-            .arg("order=c")
-            .arg("-rtc")
-            .arg("base=utc");
-        if config.cloud_init.enabled || config.cloud_init.user_data_file.is_some() {
-            let seed = Self::write_cloud_init_seed(config, pidfile)?;
-            command.arg("-drive").arg(format!(
-                "file={},format=raw,if=virtio,readonly=on",
-                seed.display()
-            ));
-        }
-        command
-            .arg("-qmp")
-            .arg(&qmp)
-            .arg("-daemonize")
-            .arg("-pidfile")
-            .arg(pidfile);
+        let mut argv = build_qemu_argv(&qemu);
+        let program = argv.remove(0);
+        let mut command = Command::new(program);
+        command.args(argv);
+
         // The child records which errno stopped the cgroup migration so the
         // failure is reported as what it is instead of a bare exec error.
         let mut cgroup_errno = None;
