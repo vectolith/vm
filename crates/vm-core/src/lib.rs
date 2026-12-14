@@ -178,13 +178,14 @@ impl VmConfig {
         if self.hardware.cpus == 0 || self.hardware.memory_mb == 0 {
             return Err(ConfigError::InvalidResources);
         }
-        if self.vm.architecture != GuestArchitecture::X86_64 {
-            return Err(ConfigError::UnsupportedArchitecture);
-        }
-        if !matches!(self.hardware.acceleration.as_str(), "kvm" | "tcg") {
+        let expected_machine = match self.vm.architecture {
+            GuestArchitecture::X86_64 => "q35",
+            GuestArchitecture::Aarch64 => "virt",
+        };
+        if self.hardware.acceleration != "kvm" {
             return Err(ConfigError::UnsupportedAcceleration);
         }
-        if self.hardware.machine != "q35" {
+        if self.hardware.machine != expected_machine {
             return Err(ConfigError::UnsupportedMachine);
         }
         if self.storage.format != "qcow2" {
