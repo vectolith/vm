@@ -116,10 +116,11 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
         let output = Command::new(binary)
             .arg("--version")
             .output()
-            .map_err(|error| anyhow::anyhow!("{binary} is unavailable: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("{} is unavailable: {error}", binary.to_string_lossy()))?;
         if !output.status.success() {
             anyhow::bail!(
-                "{binary} --version failed: {}",
+                "{} --version failed: {}",
+                binary.to_string_lossy(),
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
