@@ -6,9 +6,8 @@
 //! probes hardware except through the explicit functions below, so the unit
 //! tests run on a host with no KVM and no qemu installed.
 //!
-use std::fmt;
-use std::fs;
 use std::{
+    fmt, fs,
     os::{fd::AsRawFd, unix::fs::FileTypeExt},
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -199,14 +198,22 @@ pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformErr
                 }
             }
             #[cfg(not(unix))]
-            if metadata.is_file() { return Ok(candidate); }
+            if metadata.is_file() {
+                return Ok(candidate);
+            }
         }
     }
     Err(PlatformError::EmulatorMissing {
         arch,
         binary: arch.emulator_binary(),
         package: arch.emulator_package(),
-        searched: PathBuf::from(directories.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(":")),
+        searched: PathBuf::from(
+            directories
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":"),
+        ),
     })
 }
 
@@ -230,7 +237,8 @@ pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
     })
 }
 
-/// Resolves the writable UEFI variable-store template for the selected host architecture.
+/// Resolves the writable UEFI variable-store template for the selected host
+/// architecture.
 pub fn resolve_firmware_vars(arch: HostArch) -> Result<PathBuf, PlatformError> {
     let searched: Vec<PathBuf> = arch
         .firmware_vars_candidates()
@@ -257,10 +265,16 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
     match fs::metadata(kvm_path) {
         Ok(meta) => {
             if !meta.file_type().is_char_device() {
-                failed.push(format!("{} exists but is not a character device", kvm_path.display()));
+                failed.push(format!(
+                    "{} exists but is not a character device",
+                    kvm_path.display()
+                ));
             }
         }
-        Err(err) => failed.push(format!("{} does not exist ({err})", kvm_path.display())),
+        Err(err) => failed.push(format!(
+            "{} does not exist ({err})",
+            kvm_path.display()
+        )),
     }
 
     match fs::OpenOptions::new().read(true).write(true).open(kvm_path) {
@@ -270,7 +284,10 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
                 failed.push(format!("KVM_GET_API_VERSION returned {api_version}, expected 12"));
             }
         }
-        Err(err) => failed.push(format!("{} is not readable and writable ({err})", kvm_path.display())),
+        Err(err) => failed.push(format!(
+            "{} is not readable and writable ({err})",
+            kvm_path.display()
+        )),
     }
 
     if failed.is_empty() {
