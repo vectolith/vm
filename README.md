@@ -142,7 +142,17 @@ captured execution trace and does not prove that the host can boot the guest.
 commands in this guide are documented procedures. They were not run on a real
 x86_64 or AArch64 KVM host as part of this implementation. The guest HTTPS probe
 is included in the manual, self-hosted-KVM E2E workflow and has not been run.
-Run the AArch64 form only on an AArch64 host:
+Run the AArch64 form only on an AArch64 host. Create its overlay from the
+matching ARM64 base image first:
+
+```sh
+BASE_IMAGE="$(bash scripts/pull-ubuntu-26.04-cloud-image.sh aarch64 | tail -n 1)"
+sudo mkdir -p /var/lib/vectolith/vms
+sudo chown "$USER":"$USER" /var/lib/vectolith/vms
+vectolith-vm create-overlay "$BASE_IMAGE" /var/lib/vectolith/vms/linux-aarch64.qcow2 40
+```
+
+Then preview its QEMU command:
 
 ```sh
 vectolith-vm start configs/linux-aarch64.toml \
