@@ -149,7 +149,9 @@ results. No local Cargo command was run as part of this implementation:
 `cargo clippy --workspace --all-targets --locked -- -D warnings`,
 `cargo test --workspace --locked`, and `cargo build --workspace --locked`
 remain unverified here because no local Rust toolchain/build was available.
-The README's package-install, image-download, dry-run and guest-start commands
+The observed GitHub Actions attempt also had no assigned runner and executed no
+job steps, so it is not build or test evidence. The README's package-install,
+image-download, dry-run and guest-start commands
 were not executed. Neither x86_64 nor AArch64 guest boot was tested: the target
 host has no usable `/dev/kvm` and neither architecture's QEMU system binary is
 available on its PATH. Cloud-init seed generation and first-boot account/root
