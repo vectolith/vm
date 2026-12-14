@@ -390,7 +390,14 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
         Ok(device) => {
             let api_version = unsafe { libc::ioctl(device.as_raw_fd(), 0xAE00) };
             if api_version != 12 {
-                failed.push(format!("KVM_GET_API_VERSION returned {api_version}, expected 12"));
+                let detail = if api_version < 0 {
+                    format!(" ({})", io::Error::last_os_error())
+                } else {
+                    String::new()
+                };
+                failed.push(format!(
+                    "KVM_GET_API_VERSION returned {api_version}, expected 12{detail}"
+                ));
             }
         }
         Err(err) => failed.push(format!(
