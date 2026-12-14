@@ -47,6 +47,7 @@ impl Runtime {
         let firmware_vars = pidfile.with_extension("vars.fd");
         let _firmware_vars_template = resolve_firmware_vars(self.arch).map_err(anyhow::Error::new)?;
         let console_log = Self::console_log_path(pidfile);
+        let virtio_console_log = Self::virtio_console_log_path(pidfile);
         let mut args = vec![
             emulator.display().to_string(),
             "-no-user-config".into(), "-name".into(), config.vm.name.clone(),
@@ -79,7 +80,7 @@ impl Runtime {
         args.extend([
             "-device".into(), "virtio-rng-pci".into(),
             "-device".into(), "virtio-serial-pci".into(),
-            "-chardev".into(), format!("file,id=vectolith-console,path={},append=on", console_log.display()),
+            "-chardev".into(), format!("file,id=vectolith-console,path={},append=on", virtio_console_log.display()),
             "-device".into(), "virtconsole,chardev=vectolith-console".into(),
             "-serial".into(), format!("file:{}", console_log.display()),
             "-monitor".into(), "none".into(),
@@ -181,6 +182,7 @@ impl Runtime {
         );
         let qmp = format!("unix:{},server=on,wait=off", qmp_socket.display());
         let console_log = Self::console_log_path(pidfile);
+        let virtio_console_log = Self::virtio_console_log_path(pidfile);
         if let Some(parent) = console_log.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
@@ -224,7 +226,7 @@ impl Runtime {
             .arg("-device")
             .arg("virtio-serial-pci")
             .arg("-chardev")
-            .arg(format!("file,id=vectolith-console,path={},append=on", console_log.display()))
+            .arg(format!("file,id=vectolith-console,path={},append=on", virtio_console_log.display()))
             .arg("-device")
             .arg("virtconsole,chardev=vectolith-console")
             .arg("-serial")
@@ -451,6 +453,11 @@ impl Runtime {
     /// Serial console capture for an instance, kept next to its pidfile.
     pub fn console_log_path(pidfile: &Path) -> PathBuf {
         pidfile.with_extension("console.log")
+    }
+
+    /// Separate VirtIO console capture, alongside the serial UART log.
+    pub fn virtio_console_log_path(pidfile: &Path) -> PathBuf {
+        pidfile.with_extension("virtio-console.log")
     }
 
     pub async fn wait_for_socket(socket: &Path, attempts: usize) -> Result<()> {
