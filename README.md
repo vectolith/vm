@@ -53,7 +53,7 @@ hardware and applicable Apple licensing terms.
 - `qemu-img` from `qemu-utils`
 - x86_64: `qemu-system-x86` and `ovmf`
 - AArch64: `qemu-system-arm` and `qemu-efi-aarch64`
-- `genisoimage` when cloud-init seed generation is enabled
+- `genisoimage` for daemon cloud-init seed generation
 - An existing QCOW2 disk image
 - For the service daemon: a delegated cgroup v2 subtree with the `cpu`,
   `memory` and `pids` controllers enabled (see [Run the service daemon](#run-the-service-daemon))
