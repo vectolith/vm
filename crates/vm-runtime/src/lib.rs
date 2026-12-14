@@ -448,6 +448,13 @@ impl Runtime {
     }
 
     fn verify_backing_image_integrity(disk: &Path) -> Result<()> {
+        Self::verify_backing_image_integrity_with_qemu_img(disk, Path::new("qemu-img"))
+    }
+
+    fn verify_backing_image_integrity_with_qemu_img(
+        disk: &Path,
+        qemu_img: &Path,
+    ) -> Result<()> {
         let integrity_path = disk.with_extension("backing.sha256");
         let integrity_metadata = match fs::symlink_metadata(&integrity_path) {
             Ok(metadata) if metadata.file_type().is_file() => Some(metadata),
@@ -466,7 +473,7 @@ impl Runtime {
             }
         };
 
-        let output = Command::new("qemu-img")
+        let output = Command::new(qemu_img)
             .arg("info")
             .arg("--output=json")
             .arg(disk)
@@ -940,6 +947,52 @@ impl Runtime {
 #[cfg(test)]
 mod cloud_init_tests {
     use super::*;
+
+    #[test]
+    fn boot_integrity_check_rejects_a_modified_cloud_backing_image() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = std::env::temp_dir().join(format!(
+            "vm-runtime-integrity-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let disk = directory.join("guest.qcow2");
+        let backing = directory.join("ubuntu-base.qcow2");
+        let qemu_img = directory.join("qemu-img");
+        std::fs::write(&disk, b"overlay").unwrap();
+        std::fs::write(&backing, b"modified backing image").unwrap();
+        let backing_path = backing.canonicalize().unwrap();
+        std::fs::write(
+            &qemu_img,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '{{\"backing-filename\":\"{}\"}}'\n",
+                backing_path.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&qemu_img, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let integrity_path = disk.with_extension("backing.sha256");
+        std::fs::write(
+            integrity_path,
+            format!(
+                "{}\n{}\n",
+                backing_path.display(),
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+
+        let error = Runtime::verify_backing_image_integrity_with_qemu_img(&disk, &qemu_img)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cloud-image checksum mismatch"), "{error}");
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     #[test]
     fn cloud_init_hostname_and_username_validation_is_strict() {
