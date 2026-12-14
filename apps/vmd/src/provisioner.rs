@@ -658,7 +658,50 @@ async fn ensure_disk_allocation(
             )?;
         }
     }
+    ensure_backing_integrity_metadata(
+        &allocation.overlay_path,
+        &expected_backing,
+        &image.sha256,
+    )?;
     Ok(allocation)
+}
+
+fn ensure_backing_integrity_metadata(
+    overlay: &std::path::Path,
+    backing: &std::path::Path,
+    expected_sha256: &str,
+) -> anyhow::Result<()> {
+    if expected_sha256.len() != 64
+        || !expected_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        anyhow::bail!("managed image has an invalid SHA-256 digest");
+    }
+    let metadata_path = overlay.with_extension("backing.sha256");
+    let expected = format!("{}\n{}\n", backing.display(), expected_sha256);
+    match std::fs::symlink_metadata(&metadata_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let existing = std::fs::read_to_string(&metadata_path)?;
+            if existing != expected {
+                anyhow::bail!(
+                    "overlay backing-image integrity metadata does not match the selected managed image: {}",
+                    metadata_path.display()
+                );
+            }
+        }
+        Ok(_) => anyhow::bail!(
+            "overlay backing-image integrity metadata is not a regular file: {}",
+            metadata_path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let temporary = metadata_path.with_extension("backing.sha256.tmp");
+            std::fs::write(&temporary, expected)?;
+            std::fs::rename(&temporary, &metadata_path)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
