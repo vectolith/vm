@@ -54,6 +54,8 @@ hardware and applicable Apple licensing terms.
 - x86_64: `qemu-system-x86` and `ovmf`
 - AArch64: `qemu-system-arm` and `qemu-efi-aarch64`
 - `genisoimage` for daemon cloud-init seed generation
+- `openssh-client` for SSH key generation and `vmctl ssh`
+- `curl` for the verified Ubuntu image helper
 - An existing QCOW2 disk image
 - For the service daemon: a delegated cgroup v2 subtree with the `cpu`,
   `memory` and `pids` controllers enabled (see [Run the service daemon](#run-the-service-daemon))
@@ -102,14 +104,14 @@ Install host packages for the architecture you are running:
 
 ```sh
 sudo apt-get update
-sudo apt-get install qemu-system-x86 qemu-utils ovmf genisoimage
+sudo apt-get install qemu-system-x86 qemu-utils ovmf genisoimage openssh-client curl
 ```
 
 **Ubuntu/Debian AArch64**
 
 ```sh
 sudo apt-get update
-sudo apt-get install qemu-system-arm qemu-utils qemu-efi-aarch64 genisoimage
+sudo apt-get install qemu-system-arm qemu-utils qemu-efi-aarch64 genisoimage openssh-client curl
 ```
 
 The host and guest architectures must match. x86_64 uses Q35 and OVMF;
