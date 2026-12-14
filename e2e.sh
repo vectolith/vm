@@ -238,7 +238,7 @@ import json
 print(json.dumps({
     "external_subject": "e2e-user",
     "idempotency_key": "e2e-volume-1",
-    "image_reference": "ubuntu-noble",
+    "image_reference": "ubuntu-resolute",
     "capacity_bytes": 8589934592,
 }))
 ')
@@ -258,7 +258,7 @@ print(json.dumps({
         "profile": "standard",
         "resources": {"vcpus": 2, "memory_mib": 2048, "disk_capacity_bytes": 8589934592},
         "guest_os": "linux",
-        "image_reference": "ubuntu-noble",
+        "image_reference": "ubuntu-resolute",
         "ssh_authorized_keys": [os.environ["PUB"]],
         "volume_id": os.environ["VID"],
     },
@@ -299,7 +299,7 @@ WROTE=0
 for attempt in $(seq 1 6); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o ConnectTimeout=15 -o BatchMode=yes vectolith@127.0.0.1 \
+      -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       "printf '%s' '$MARKER' > workspace-keep.txt && cat workspace-keep.txt" 2>&1); then
     [ "$OUT" = "$MARKER" ] || fail "guest did not echo the marker back: $OUT"
     WROTE=1
@@ -349,7 +349,7 @@ RESTORED=0
 for attempt in $(seq 1 12); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT_2" \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o ConnectTimeout=15 -o BatchMode=yes vectolith@127.0.0.1 \
+      -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       'cat workspace-keep.txt' 2>&1); then
     [ "$OUT" = "$MARKER" ] || fail "workspace lost the marker: expected $MARKER, got $OUT"
     RESTORED=1
