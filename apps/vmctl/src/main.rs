@@ -648,10 +648,15 @@ async fn main() -> Result<()> {
                 Ok(()) => println!("KVM use: available (required)"),
                 Err(error) => println!("KVM use: unavailable ({error})"),
             }
-            println!(
-                "QMP status: {}",
-                Runtime::qmp_command(&qmp_socket, "query-status").await?
-            );
+            println!("Registry status: {}", record.status.as_str());
+            if Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
+                println!(
+                    "QMP status: {}",
+                    Runtime::qmp_command(&qmp_socket, "query-status").await?
+                );
+            } else {
+                println!("QMP status: not running");
+            }
         }
         Commands::Logs {
             qmp_socket,
