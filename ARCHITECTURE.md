@@ -8,8 +8,9 @@
 - **vm-storage** — QCOW2 disk lifecycle through `ManagedDiskRoot`: create,
   inspect, check, snapshot, attach and detach. Shells out to `qemu-img` and
   verifies results rather than assuming them.
-- **vm-runtime** — host-side execution: QEMU process startup, QMP inventory,
-  recovery of orphaned processes, and cgroup v2 resource limits.
+- **vm-runtime** — host-side execution: x86_64/AArch64 QEMU selection, UEFI
+  firmware resolution, mandatory KVM preflight, QEMU process startup, QMP
+  inventory, recovery of orphaned processes, and cgroup v2 resource limits.
 - **vm-state** — SQLite-backed tenancy store. Owns the schema (currently
   version 10) and all migrations, capacity reservations, disk allocations,
   runtime bindings and provisioning operations.
@@ -30,9 +31,9 @@
 3. State transitions are validated against the instance state machine; host
    execution state is tracked separately from logical state.
 
-## Dev box
+## Local dev box
 
-`ubuntu-tcg-devbox.sh` is independent of the Rust crates. It boots a stock
-Ubuntu 24.04 cloud image under QEMU TCG with a checksum-verified base image, a
-disposable overlay, and a separate `/work` disk, then proves the guest is
-usable via `verify`.
+`ubuntu-tcg-devbox.sh` is a separate, explicitly invoked utility and is not
+used by `vm-runtime` or the daemon. It uses QEMU TCG for local experimentation;
+it is not a substitute for KVM and is unsuitable for validating the supported
+service execution path. The daemon never invokes it or falls back to TCG.
