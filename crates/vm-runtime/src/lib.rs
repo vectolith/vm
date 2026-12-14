@@ -22,6 +22,54 @@ use crate::platform::{
 };
 use vm_core::{GuestArchitecture, VmConfig};
 
+fn yaml_single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn valid_cloud_init_hostname(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.as_bytes()[0].is_ascii_alphanumeric()
+                && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn valid_cloud_init_username(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+}
+
+fn validate_authorized_key_line(key: &str) -> Result<()> {
+    if key.is_empty() || key.contains(['\\n', '\\r']) || key.chars().any(char::is_control) {
+        bail!("SSH authorized key must be a single printable line");
+    }
+    let mut fields = key.split_whitespace();
+    let key_type = fields.next().unwrap_or_default();
+    let key_data = fields.next().unwrap_or_default();
+    if !(key_type.starts_with("ssh-")
+        || key_type.starts_with("ecdsa-")
+        || key_type.starts_with("sk-"))
+        || key_data.is_empty()
+        || !key_data
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+    {
+        bail!("SSH authorized key has an invalid key type or base64 payload");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct Runtime {
     arch: HostArch,
@@ -458,22 +506,40 @@ impl Runtime {
             .clone()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| config.vm.name.clone());
+        if !valid_cloud_init_hostname(&hostname) {
+            bail!("cloud-init hostname must contain valid DNS hostname labels");
+        }
         let user = config.cloud_init.user_or_default();
-        let keys = config
-            .cloud_init
-            .ssh_authorized_keys
-            .iter()
-            .map(|key| key.trim())
-            .filter(|key| !key.is_empty())
-            .map(|key| format!("      - {key}\n"))
-            .collect::<String>();
+        if !valid_cloud_init_username(&user) {
+            bail!("cloud-init user must be a valid Linux account name");
+        }
+        let mut keys = String::new();
+        for key in &config.cloud_init.ssh_authorized_keys {
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            validate_authorized_key_line(key)?;
+            keys.push_str(&format!("      - {}\\n", yaml_single_quoted(key)));
+        }
         let instance_id = config
             .cloud_init
             .instance_id
             .clone()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| config.vm.uuid.to_string());
-        let meta_data = format!("instance-id: {instance_id}\nlocal-hostname: {hostname}\n");
+        if instance_id.len() > 255
+            || !instance_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+        {
+            bail!("cloud-init instance-id contains unsupported characters");
+        }
+        let meta_data = format!(
+            "instance-id: {}\\nlocal-hostname: {}\\n",
+            yaml_single_quoted(&instance_id),
+            yaml_single_quoted(&hostname)
+        );
         let user_data = if let Some(path) = &config.cloud_init.user_data_file {
             if !path.is_absolute() {
                 bail!("cloud-init override path must be absolute: {}", path.display());
@@ -491,7 +557,10 @@ impl Runtime {
             contents
         } else {
             format!(
-                "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {user}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n"
+                "#cloud-config\\nhostname: {}\\nmanage_etc_hosts: true\\nssh_pwauth: false\\ngrowpart:\\n  mode: auto\\n  devices: ['/']\\n  ignore_rootfs_disabled: false\\nresize_rootfs: true\\nusers:\\n  - name: {}\\n    shell: /bin/bash\\n    sudo: ALL=(ALL) NOPASSWD:ALL\\n    lock_passwd: true\\n    ssh_authorized_keys:\\n{}runcmd:\\n  - [ systemctl, enable, --now, ssh ]\\n",
+                yaml_single_quoted(&hostname),
+                yaml_single_quoted(&user),
+                keys
             )
         };
         fs::write(seed_dir.join("meta-data"), meta_data)?;
