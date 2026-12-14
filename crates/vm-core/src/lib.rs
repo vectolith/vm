@@ -161,7 +161,7 @@ pub enum ConfigError {
     InvalidResources,
     #[error("unsupported architecture for the initial backend")]
     UnsupportedArchitecture,
-    #[error("unsupported acceleration mode")]
+    #[error("KVM is required; TCG software emulation is disabled")]
     UnsupportedAcceleration,
     #[error("unsupported machine type")]
     UnsupportedMachine,
