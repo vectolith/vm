@@ -134,7 +134,7 @@ fn default_disk_format() -> String {
     "qcow2".into()
 }
 fn default_firmware() -> String {
-    "bios".into()
+    "uefi".into()
 }
 
 impl Default for FirmwareConfig {
