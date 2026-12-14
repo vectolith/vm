@@ -14,8 +14,8 @@ use vm_core::{
 };
 use vm_runtime::{
     Runtime,
-    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
 };
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
@@ -34,9 +34,8 @@ pub struct HostProfile {
     pub acceleration: String,
 }
 
-/// Pick the accelerator: KVM when the host exposes a usable device node,
-/// otherwise QEMU TCG software emulation, so the service also runs on hosts,
-/// CI runners and containers without nested virtualization.
+/// Select the mandatory KVM accelerator. Missing or inaccessible KVM is fatal;
+/// the daemon never falls back to QEMU TCG software emulation.
 /// Read a positive integer override from the environment.
 fn capacity_override(variable: &str) -> anyhow::Result<Option<u64>> {
     let Some(raw) = std::env::var_os(variable) else {
