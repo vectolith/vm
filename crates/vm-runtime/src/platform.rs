@@ -860,6 +860,7 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("KVM is required"), "{text}");
         assert!(text.contains("does not exist"), "{text}");
+        assert!(text.contains("not readable and writable"), "{text}");
     }
 
     #[test]
@@ -919,8 +920,11 @@ mod tests {
         assert!(line.contains("-machine virt"), "{line}");
         assert!(line.contains("-cpu host"), "{line}");
         assert!(line.contains("virtio-net-pci"), "{line}");
+        assert!(line.contains("format=qcow2,if=virtio"), "{line}");
+        assert!(line.contains("virtio-rng-pci"), "{line}");
         assert!(line.contains("AAVMF_VARS.fd"), "{line}");
         assert!(line.contains("virtconsole"), "{line}");
+        assert!(line.contains("-serial file:/d/serial.log"), "{line}");
         assert!(
             !line.contains("q35"),
             "x86 machine type leaked into arm: {line}"
