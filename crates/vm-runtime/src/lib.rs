@@ -45,6 +45,7 @@ impl Runtime {
         pidfile: &Path,
     ) -> Result<String> {
         config.validate_for_initial_backend()?;
+        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
@@ -116,6 +117,7 @@ impl Runtime {
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
         config.validate_for_initial_backend()?;
+        Self::verify_backing_image_integrity(&config.storage.disk)?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
@@ -339,6 +341,101 @@ impl Runtime {
             );
         }
         Ok(true)
+    }
+
+    fn verify_backing_image_integrity(disk: &Path) -> Result<()> {
+        let integrity_path = disk.with_extension("backing.sha256");
+        let metadata = match fs::symlink_metadata(&integrity_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "inspecting backing-image integrity metadata {}",
+                        integrity_path.display()
+                    )
+                });
+            }
+        };
+        if !metadata.file_type().is_file() {
+            bail!(
+                "backing-image integrity metadata is not a regular file: {}",
+                integrity_path.display()
+            );
+        }
+
+        let contents = fs::read_to_string(&integrity_path)
+            .with_context(|| format!("reading {}", integrity_path.display()))?;
+        let mut lines = contents.lines();
+        let expected_backing = PathBuf::from(
+            lines
+                .next()
+                .context("backing-image metadata is missing its path")?,
+        );
+        let expected_sha256 = lines
+            .next()
+            .context("backing-image metadata is missing its SHA-256 digest")?
+            .trim();
+        if !expected_backing.is_absolute()
+            || expected_sha256.len() != 64
+            || !expected_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            bail!(
+                "backing-image integrity metadata is malformed: {}",
+                integrity_path.display()
+            );
+        }
+
+        let output = Command::new("qemu-img")
+            .arg("info")
+            .arg("--output=json")
+            .arg(disk)
+            .output()
+            .context("failed to inspect the boot disk; install qemu-utils")?;
+        if !output.status.success() {
+            bail!(
+                "qemu-img info failed while verifying backing image: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let info: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("parsing qemu-img backing-image metadata")?;
+        let backing_name = info
+            .get("backing-filename")
+            .and_then(serde_json::Value::as_str)
+            .context("integrity metadata exists but the QCOW2 disk has no backing file")?;
+        let backing_path = PathBuf::from(backing_name);
+        let backing_path = if backing_path.is_absolute() {
+            backing_path
+        } else {
+            disk.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(backing_path)
+        };
+        let expected_backing = expected_backing
+            .canonicalize()
+            .context("resolving expected backing image")?;
+        let backing_path = backing_path
+            .canonicalize()
+            .context("resolving actual QCOW2 backing image")?;
+        if backing_path != expected_backing {
+            bail!(
+                "QCOW2 backing path changed: expected {}, found {}",
+                expected_backing.display(),
+                backing_path.display()
+            );
+        }
+
+        let actual_sha256 = vm_state::sha256_file(&backing_path)?;
+        if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+            bail!(
+                "cloud-image checksum mismatch for {}; refusing to boot",
+                backing_path.display()
+            );
+        }
+        Ok(())
     }
 
     /// Render a NoCloud seed ISO next to the instance pidfile so first boot
