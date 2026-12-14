@@ -279,7 +279,7 @@ impl Runtime {
                 let errno = error.raw_os_error().unwrap_or(0);
                 anyhow::Error::new(error).context(format!(
                     "failed to execute QEMU binary {:?} (spawn errno {errno})",
-                    self.qemu_binary
+                    emulator.display()
                 ))
             }
         })?;
