@@ -22,8 +22,18 @@ enum Commands {
     Validate {
         config: PathBuf,
     },
+    /// Register a VM definition using an existing QCOW2 disk.
+    Create {
+        config: PathBuf,
+        #[arg(long)]
+        qmp_socket: PathBuf,
+        #[arg(long)]
+        pidfile: PathBuf,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
     /// Create a new QCOW2 virtual disk (size in GiB).
-    #[command(name = "create", alias = "create-disk")]
+    #[command(name = "create-disk")]
     CreateDisk {
         path: PathBuf,
         size_gib: u64,
@@ -384,6 +394,24 @@ async fn main() -> Result<()> {
             require_disk_stopped(&registry, &path)?;
             vm_storage::delete_snapshot(&path, &name)?;
             println!("Snapshot deleted: {name}");
+        }
+        Commands::Create {
+            config,
+            qmp_socket,
+            pidfile,
+            registry: registry_path,
+        } => {
+            let vm = load_config(&config)?;
+            vm.validate_for_initial_backend()?;
+            if !vm.storage.disk.is_file() {
+                bail!(
+                    "VM disk does not exist at {}; create it first with vectolith-vm create-disk",
+                    vm.storage.disk.display()
+                );
+            }
+            let registry = open_registry(registry_path)?;
+            registry.register(vm.clone(), qmp_socket, pidfile)?;
+            println!("VM definition created: {} ({})", vm.vm.name, vm.vm.uuid);
         }
         Commands::Validate { config } => {
             let vm = load_config(&config)?;
