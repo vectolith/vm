@@ -38,12 +38,18 @@ impl HostArch {
                 );
             }
             let machine = unsafe { CStr::from_ptr(uts.machine.as_ptr()) }.to_string_lossy();
-            match machine.as_ref() {
-                "x86_64" => HostArch::X86_64,
-                "aarch64" => HostArch::Aarch64,
-                other => panic!("unsupported host architecture reported by uname: {other}"),
-            }
+            Self::from_machine_name(&machine).unwrap_or_else(|| {
+                panic!("unsupported host architecture reported by uname: {machine}")
+            })
         })
+    }
+
+    fn from_machine_name(machine: &str) -> Option<Self> {
+        match machine {
+            "x86_64" => Some(HostArch::X86_64),
+            "aarch64" => Some(HostArch::Aarch64),
+            _ => None,
+        }
     }
 
     pub fn as_str(self) -> &'static str {
@@ -667,6 +673,14 @@ mod tests {
             fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("fake binary");
         }
         dir
+    }
+
+    #[test]
+    fn host_machine_name_maps_only_supported_native_architectures() {
+        assert_eq!(HostArch::from_machine_name("x86_64"), Some(HostArch::X86_64));
+        assert_eq!(HostArch::from_machine_name("aarch64"), Some(HostArch::Aarch64));
+        assert_eq!(HostArch::from_machine_name("armv7l"), None);
+        assert_eq!(HostArch::from_machine_name("i686"), None);
     }
 
     #[test]
