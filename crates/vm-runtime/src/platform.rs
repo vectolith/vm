@@ -913,10 +913,10 @@ mod tests {
             String::new(),
         ];
         let rendered = format_argv(&argv);
-        assert!(rendered.contains("'/run/vectolith/vm.sock'") == false);
-        assert!(rendered.contains("'name;touch /tmp/pwn'"));
-        assert!(rendered.contains("'quote'\\''value'"));
-        assert!(rendered.ends_with("''"));
+        assert_eq!(
+            rendered,
+            "qemu-system-x86_64 /run/vectolith/vm.sock 'name;touch /tmp/pwn' 'quote'\\''value' ''"
+        );
     }
 
     #[test]
