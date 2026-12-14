@@ -14,7 +14,7 @@ use vm_core::{
 };
 use vm_runtime::{
     Runtime,
-    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware},
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
 };
 use vm_state::{
@@ -89,6 +89,9 @@ fn detect_acceleration() -> anyhow::Result<String> {
     resolve_firmware(arch)
         .map_err(anyhow::Error::new)
         .context("resolving host UEFI firmware")?;
+    resolve_firmware_vars(arch)
+        .map_err(anyhow::Error::new)
+        .context("resolving host UEFI variable-store template")?;
     kvm_gate(std::path::Path::new("/dev/kvm"))
         .map_err(anyhow::Error::new)
         .context("checking required KVM access")?;
