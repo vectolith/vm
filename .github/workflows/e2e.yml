@@ -17,8 +17,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  IMAGE_PATH: ${{ runner.temp }}/vectolith-images/ubuntu-26.04/x86_64/ubuntu-26.04-server-cloudimg-amd64.img
-  VECTOLITH_VM_IMAGE_CACHE: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
 
 jobs:
   lifecycle:
@@ -50,6 +48,9 @@ jobs:
 
       - name: Download the guest image
         if: steps.image-cache.outputs.cache-hit != 'true'
+        env:
+          IMAGE_PATH: ${{ runner.temp }}/vectolith-images/ubuntu-26.04/x86_64/ubuntu-26.04-server-cloudimg-amd64.img
+          VECTOLITH_VM_IMAGE_CACHE: ${{ runner.temp }}/vectolith-images/ubuntu-26.04
         run: |
           bash scripts/pull-ubuntu-26.04-cloud-image.sh x86_64
           qemu-img info "$IMAGE_PATH"
@@ -63,12 +64,12 @@ jobs:
       - name: Advertise the runner's real capacity
         run: |
           # The daemon reserves 1 vCPU, 1 GiB of memory and 1 GiB of disk as
-          # headroom. A hosted runner's free space fluctuates with the image
+          # headroom. The runner's free space fluctuates with the image
           # cache and the cargo target dir, so pin the advertised ceiling to
           # what this machine actually owns.
           vcpus=$(nproc)
           memory_bytes=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
-          disk_bytes=$(df -B1 --output=size /home/runner/work | tail -1 | tr -d ' ')
+          disk_bytes=$(df -B1 --output=size "$GITHUB_WORKSPACE" | tail -1 | tr -d ' ')
           {
             echo "VECTOLITH_VM_CAPACITY_VCPUS=$vcpus"
             echo "VECTOLITH_VM_CAPACITY_MEMORY_MIB=$((memory_bytes / 1024 / 1024 - 2048))"
@@ -78,7 +79,7 @@ jobs:
 
       - name: Run the lifecycle test
         env:
-          VECTOLITH_VM_E2E_IMAGE: ${{ env.IMAGE_PATH }}
+          VECTOLITH_VM_E2E_IMAGE: ${{ runner.temp }}/vectolith-images/ubuntu-26.04/x86_64/ubuntu-26.04-server-cloudimg-amd64.img
           VECTOLITH_VM_BIN: ${{ github.workspace }}/target/debug/vectolith-vm
           VECTOLITH_VMD_BIN: ${{ github.workspace }}/target/debug/vectolith-vmd
           VECTOLITH_VM_E2E_DATA_DIR: ${{ runner.temp }}/vectolith-e2e
