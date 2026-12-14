@@ -64,8 +64,8 @@ pub struct StorageConfig {
     pub format: String,
 }
 
-/// Optional NoCloud cloud-init seed so first boot creates a usable
-/// account with SSH access instead of an unconfigured guest.
+/// Optional NoCloud seed so first boot creates the configured account;
+/// SSH access is enabled when authorized public keys are supplied.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CloudInitConfig {
     #[serde(default)]
