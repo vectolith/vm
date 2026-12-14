@@ -380,7 +380,7 @@ impl Runtime {
             .get("backing-filename")
             .and_then(serde_json::Value::as_str);
 
-        let Some(metadata) = integrity_metadata else {
+        let Some(_) = integrity_metadata else {
             if backing_name.is_some() {
                 bail!(
                     "QCOW2 disk has a backing image but no published checksum metadata at {}; use vectolith-vm create-overlay or the managed-image catalog",
@@ -389,8 +389,6 @@ impl Runtime {
             }
             return Ok(());
         };
-        let _ = metadata;
-
         let backing_name = backing_name
             .context("backing-image integrity metadata exists but the QCOW2 disk has no backing file")?;
         let contents = fs::read_to_string(&integrity_path)
