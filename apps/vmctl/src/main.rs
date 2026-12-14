@@ -610,11 +610,16 @@ async fn main() -> Result<()> {
             let record = registry.list()?.into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
-            let path = Runtime::console_log_path(&record.pidfile);
-            println!("Serial and virtio-console log: {}", path.display());
-            let logs = fs::read_to_string(&path)
-                .with_context(|| format!("reading VM console log {}", path.display()))?;
-            print!("{logs}");
+            let serial_path = Runtime::console_log_path(&record.pidfile);
+            println!("Serial console log: {}", serial_path.display());
+            let serial_logs = fs::read_to_string(&serial_path)
+                .with_context(|| format!("reading VM serial log {}", serial_path.display()))?;
+            print!("{serial_logs}");
+            let virtio_path = Runtime::virtio_console_log_path(&record.pidfile);
+            if let Ok(virtio_logs) = fs::read_to_string(&virtio_path) {
+                println!("\nVirtIO console log: {}", virtio_path.display());
+                print!("{virtio_logs}");
+            }
         }
         Commands::Ssh { qmp_socket, identity_file, registry: registry_path } => {
             let registry = open_registry(registry_path)?;
