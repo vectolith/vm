@@ -515,19 +515,6 @@ impl Runtime {
         if !valid_cloud_init_hostname(&hostname) {
             bail!("cloud-init hostname must contain valid DNS hostname labels");
         }
-        let user = config.cloud_init.user_or_default();
-        if !valid_cloud_init_username(&user) {
-            bail!("cloud-init user must be a valid Linux account name");
-        }
-        let mut keys = String::new();
-        for key in &config.cloud_init.ssh_authorized_keys {
-            let key = key.trim();
-            if key.is_empty() {
-                continue;
-            }
-            validate_authorized_key_line(key)?;
-            keys.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
-        }
         let instance_id = config
             .cloud_init
             .instance_id
@@ -565,6 +552,19 @@ impl Runtime {
             }
             contents
         } else {
+            let user = config.cloud_init.user_or_default();
+            if !valid_cloud_init_username(&user) {
+                bail!("cloud-init user must be a valid Linux account name");
+            }
+            let mut keys = String::new();
+            for key in &config.cloud_init.ssh_authorized_keys {
+                let key = key.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                validate_authorized_key_line(key)?;
+                keys.push_str(&format!("      - {}\n", yaml_single_quoted(key)));
+            }
             format!(
                 "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
                 yaml_single_quoted(&hostname),
