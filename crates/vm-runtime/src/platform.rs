@@ -88,6 +88,22 @@ impl HostArch {
             ],
         }
     }
+
+    /// Writable UEFI variable-store templates, copied per VM before first boot.
+    pub fn firmware_vars_candidates(self) -> &'static [&'static str] {
+        match self {
+            HostArch::X86_64 => &[
+                "/usr/share/OVMF/OVMF_VARS_4M.fd",
+                "/usr/share/OVMF/OVMF_VARS.fd",
+                "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
+            ],
+            HostArch::Aarch64 => &[
+                "/usr/share/AAVMF/AAVMF_VARS.fd",
+                "/usr/share/AAVMF/AAVMF_VARS.ms.fd",
+                "/usr/share/edk2/aarch64/QEMU_VARS.fd",
+            ],
+        }
+    }
 }
 
 impl fmt::Display for HostArch {
@@ -201,6 +217,25 @@ pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformErr
 pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
     let searched: Vec<PathBuf> = arch
         .firmware_candidates()
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    for path in &searched {
+        if path.is_file() {
+            return Ok(path.clone());
+        }
+    }
+    Err(PlatformError::FirmwareMissing {
+        arch,
+        package: arch.firmware_package(),
+        searched,
+    })
+}
+
+/// Resolves the writable UEFI variable-store template for the selected host architecture.
+pub fn resolve_firmware_vars(arch: HostArch) -> Result<PathBuf, PlatformError> {
+    let searched: Vec<PathBuf> = arch
+        .firmware_vars_candidates()
         .iter()
         .map(PathBuf::from)
         .collect();
