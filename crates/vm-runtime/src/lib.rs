@@ -18,7 +18,7 @@ use tokio::{
 };
 use crate::platform::{
     HostArch, QemuConfig, build_qemu_argv, format_argv, kvm_gate,
-    resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
+    resolve_emulator_from_path, resolve_firmware_pair,
 };
 use vm_core::{GuestArchitecture, VmConfig};
 
