@@ -52,6 +52,15 @@ fn valid_cloud_init_username(value: &str) -> bool {
         })
 }
 
+fn valid_cloud_init_override(contents: &str) -> bool {
+    contents
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
+        == "#cloud-config"
+}
+
 fn validate_authorized_key_line(key: &str) -> Result<()> {
     if key.is_empty()
         || key.contains('\n')
@@ -566,7 +575,7 @@ impl Runtime {
             }
             let contents = fs::read_to_string(path)
                 .with_context(|| format!("reading cloud-init override {}", path.display()))?;
-            if !contents.trim_start().starts_with("#cloud-config") {
+            if !valid_cloud_init_override(&contents) {
                 bail!("cloud-init override must begin with #cloud-config");
             }
             contents
@@ -928,6 +937,14 @@ mod cloud_init_tests {
         assert!(valid_cloud_init_username("_worker-1"));
         assert!(!valid_cloud_init_username("Runner"));
         assert!(!valid_cloud_init_username("runner:root"));
+    }
+
+    #[test]
+    fn cloud_init_override_requires_the_exact_header_line() {
+        assert!(valid_cloud_init_override("#cloud-config\nusers: []\n"));
+        assert!(valid_cloud_init_override("#cloud-config\r\nusers: []\r\n"));
+        assert!(!valid_cloud_init_override("  #cloud-config\nusers: []\n"));
+        assert!(!valid_cloud_init_override("#cloud-config-extra\nusers: []\n"));
     }
 
     #[test]
