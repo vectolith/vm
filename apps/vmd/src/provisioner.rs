@@ -115,7 +115,11 @@ pub fn preflight(data_dir: &std::path::Path) -> anyhow::Result<HostProfile> {
 
     let arch = HostArch::detect();
     let emulator = resolve_emulator_from_path(arch).map_err(anyhow::Error::new)?;
-    for binary in [emulator.as_os_str(), std::ffi::OsStr::new("qemu-img")] {
+    for binary in [
+        emulator.as_os_str(),
+        std::ffi::OsStr::new("qemu-img"),
+        std::ffi::OsStr::new("genisoimage"),
+    ] {
         let output = Command::new(binary)
             .arg("--version")
             .output()
