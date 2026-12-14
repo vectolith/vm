@@ -169,6 +169,33 @@ pub fn resolve_emulator(arch: HostArch, bindir: &Path) -> Result<PathBuf, Platfo
     }
 }
 
+/// Resolve the host-specific QEMU executable from PATH without assuming a
+/// distribution-specific installation directory.
+pub fn resolve_emulator_from_path(arch: HostArch) -> Result<PathBuf, PlatformError> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let directories: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    for directory in &directories {
+        let candidate = directory.join(arch.emulator_binary());
+        if let Ok(metadata) = fs::metadata(&candidate) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                    return Ok(candidate);
+                }
+            }
+            #[cfg(not(unix))]
+            if metadata.is_file() { return Ok(candidate); }
+        }
+    }
+    Err(PlatformError::EmulatorMissing {
+        arch,
+        binary: arch.emulator_binary(),
+        package: arch.emulator_package(),
+        searched: PathBuf::from(directories.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(":")),
+    })
+}
+
 /// Resolves the UEFI code image for `arch`, checking the distro locations in
 /// order. The first existing file wins.
 pub fn resolve_firmware(arch: HostArch) -> Result<PathBuf, PlatformError> {
@@ -207,9 +234,9 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
         Err(err) => failed.push(format!("{} does not exist ({err})", kvm_path.display())),
     }
 
-    match fs::File::open(kvm_path) {
+    match fs::OpenOptions::new().read(true).write(true).open(kvm_path) {
         Ok(_) => {}
-        Err(err) => failed.push(format!("{} is not readable ({err})", kvm_path.display())),
+        Err(err) => failed.push(format!("{} is not readable and writable ({err})", kvm_path.display())),
     }
 
     if failed.is_empty() {
