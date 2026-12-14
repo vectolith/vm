@@ -1,4 +1,5 @@
 pub mod cgroup;
+pub mod platform;
 pub mod qmp_inventory;
 pub mod recovery;
 pub mod startup;
@@ -15,18 +16,17 @@ use tokio::{
     net::UnixStream,
     time::{Duration, Instant, sleep},
 };
-use vm_core::VmConfig;
+use vm_core::{GuestArchitecture, VmConfig};
+use crate::platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware};
 
 #[derive(Debug, Clone)]
 pub struct Runtime {
-    qemu_binary: String,
+    arch: HostArch,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self {
-            qemu_binary: "qemu-system-x86_64".into(),
-        }
+        Self { arch: HostArch::detect() }
     }
 }
 
@@ -55,12 +55,19 @@ impl Runtime {
         cgroup: Option<&crate::cgroup::InstanceCgroup>,
     ) -> Result<()> {
         config.validate_for_initial_backend()?;
-        let acceleration = config.hardware.acceleration.as_str();
-        if acceleration == "kvm" && !Path::new("/dev/kvm").exists() {
-            bail!(
-                "KVM unavailable: /dev/kvm does not exist; configure acceleration = \"tcg\" to use software emulation"
-            );
+        let guest_arch = match config.vm.architecture {
+            GuestArchitecture::X86_64 => HostArch::X86_64,
+            GuestArchitecture::Aarch64 => HostArch::Aarch64,
+        };
+        if guest_arch != self.arch {
+            bail!("guest architecture {} does not match host architecture {}; cross-architecture emulation is not supported", guest_arch, self.arch);
         }
+        if config.hardware.acceleration != "kvm" {
+            bail!("KVM is required; TCG software emulation is disabled");
+        }
+        kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
+        let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
+        let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
@@ -105,17 +112,19 @@ impl Runtime {
                 None => "user,model=virtio-net-pci".to_string(),
             },
         };
-        let mut command = Command::new(&self.qemu_binary);
+        let mut command = Command::new(&emulator);
         command
             .arg("-no-user-config")
             .arg("-name")
             .arg(&config.vm.name)
             .arg("-machine")
-            .arg(format!("q35,accel={acceleration}"))
+            .arg(format!("{},accel=kvm", self.arch.machine_type()))
+            .arg("-drive")
+            .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
             .arg("-display")
             .arg("none")
             .arg("-cpu")
-            .arg(if acceleration == "kvm" { "host" } else { "max" })
+            .arg("host")
             .arg("-smp")
             .arg(config.hardware.cpus.to_string())
             .arg("-m")
@@ -124,6 +133,14 @@ impl Runtime {
             .arg(drive)
             .arg("-nic")
             .arg(&nic)
+            .arg("-device")
+            .arg("virtio-rng-pci")
+            .arg("-device")
+            .arg("virtio-serial-pci")
+            .arg("-chardev")
+            .arg(format!("file,id=vectolith-console,path={},append=on", console_log.display()))
+            .arg("-device")
+            .arg("virtconsole,chardev=vectolith-console")
             .arg("-serial")
             .arg(format!("file:{}", console_log.display()))
             .arg("-monitor")
