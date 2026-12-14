@@ -194,7 +194,11 @@ impl Runtime {
             GuestArchitecture::Aarch64 => HostArch::Aarch64,
         };
         if guest_arch != self.arch {
-            bail!("guest architecture {} does not match host architecture {}; cross-architecture emulation is not supported", guest_arch, self.arch);
+            bail!(
+                "guest architecture {} does not match host architecture {}; cross-architecture emulation is not supported",
+                guest_arch,
+                self.arch
+            );
         }
         if config.hardware.acceleration != "kvm" {
             bail!("KVM is required; TCG software emulation is disabled");
@@ -234,10 +238,18 @@ impl Runtime {
         let firmware_vars_path = pidfile.with_extension("vars.fd");
         match fs::symlink_metadata(&firmware_vars_path) {
             Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => {}
-            Ok(_) => bail!("UEFI variable store is not a non-empty regular file: {}", firmware_vars_path.display()),
+            Ok(_) => bail!(
+                "UEFI variable store is not a non-empty regular file: {}",
+                firmware_vars_path.display()
+            ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 fs::copy(&firmware_vars_template, &firmware_vars_path)
-                    .with_context(|| format!("creating per-VM UEFI variable store at {}", firmware_vars_path.display()))?;
+                    .with_context(|| {
+                        format!(
+                            "creating per-VM UEFI variable store at {}",
+                            firmware_vars_path.display()
+                        )
+                    })?;
             }
             Err(error) => return Err(error).context("inspecting per-VM UEFI variable store"),
         }
@@ -254,12 +266,19 @@ impl Runtime {
         let nic = match config.network.mode.as_str() {
             "none" => "none".to_string(),
             "tap" => {
-                let interface = config.network.tap_interface.as_deref()
+                let interface = config
+                    .network
+                    .tap_interface
+                    .as_deref()
                     .context("tap network mode requires a TAP interface")?;
-                format!("tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci")
+                format!(
+                    "tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"
+                )
             }
             _ => match config.network.ssh_host_port {
-                Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
+                Some(port) => format!(
+                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
+                ),
                 None => "user,model=virtio-net-pci".to_string(),
             },
         };
@@ -271,9 +290,15 @@ impl Runtime {
             .arg("-machine")
             .arg(format!("{},accel=kvm", self.arch.machine_type()))
             .arg("-drive")
-            .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.display()))
+            .arg(format!(
+                "if=pflash,format=raw,readonly=on,file={}",
+                firmware.display()
+            ))
             .arg("-drive")
-            .arg(format!("if=pflash,format=raw,readonly=off,file={}", firmware_vars_path.display()))
+            .arg(format!(
+                "if=pflash,format=raw,readonly=off,file={}",
+                firmware_vars_path.display()
+            ))
             .arg("-display")
             .arg("none")
             .arg("-cpu")
@@ -291,7 +316,10 @@ impl Runtime {
             .arg("-device")
             .arg("virtio-serial-pci")
             .arg("-chardev")
-            .arg(format!("file,id=vectolith-console,path={},append=on", virtio_console_log.display()))
+            .arg(format!(
+                "file,id=vectolith-console,path={},append=on",
+                virtio_console_log.display()
+            ))
             .arg("-device")
             .arg("virtconsole,chardev=vectolith-console")
             .arg("-serial")
