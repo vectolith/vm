@@ -28,8 +28,9 @@ Disabled application: \`403 application_disabled\`.
 {"status":"ready","service":"vectolith-vm","unresolved_recovery_items":0,"acceleration":"kvm"}
 \`\`\`
 
-\`acceleration\` is \`kvm\` on hosts with a usable \`/dev/kvm\`, otherwise \`tcg\`
-(QEMU software emulation). Both are supported execution modes.
+\`acceleration\` is always \`kvm\`. Readiness remains blocked unless the host has a
+usable \`/dev/kvm\`, the architecture-matched QEMU binary, and matching UEFI
+firmware. TCG software emulation is disabled; there is no automatic fallback.
 
 ## Provision an instance
 
