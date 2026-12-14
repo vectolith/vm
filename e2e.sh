@@ -33,6 +33,8 @@ IMAGE="${VECTOLITH_VM_E2E_IMAGE:-}"
 DATA="${VECTOLITH_VM_E2E_DATA_DIR:-}"
 if [ -z "$DATA" ]; then
   DATA="$(mktemp -d "${TMPDIR:-/tmp}/vectolith-e2e.XXXXXX")"
+else
+  mkdir -p "$DATA"
 fi
 TRANSCRIPT="${VECTOLITH_VM_E2E_TRANSCRIPT:-$DATA/transcript.log}"
 
@@ -40,6 +42,13 @@ fail() {
   echo "E2E FAILURE: $*" >&2
   exit 1
 }
+
+# Never erase a caller-supplied path. The test needs an isolated data root;
+# require it to be empty instead of recursively deleting existing contents.
+if [ -n "${VECTOLITH_VM_E2E_DATA_DIR:-}" ]; then
+  existing_entry="$(find "$DATA" -mindepth 1 -maxdepth 1 -print -quit)"
+  [ -z "$existing_entry" ] || fail "VECTOLITH_VM_E2E_DATA_DIR must be empty; refusing to delete existing contents: $DATA"
+fi
 
 step() {
   echo
@@ -111,7 +120,6 @@ echo "qemu path: $(command -v qemu-system-x86_64)"
 # -------------------------------------------------------------------- setup ---
 pkill -f 'vectolith-vmd' 2>/dev/null || true
 sleep 1
-rm -rf "$DATA"
 mkdir -p "$DATA"
 chmod 700 "$DATA"
 umask 077
