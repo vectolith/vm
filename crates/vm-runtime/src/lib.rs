@@ -45,13 +45,19 @@ fn valid_cloud_init_username(value: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 32
         && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'_' | b'-'))
+        && bytes[1..].iter().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(*byte, b'_' | b'-')
+        })
 }
 
 fn validate_authorized_key_line(key: &str) -> Result<()> {
-    if key.is_empty() || key.contains('\n') || key.contains('\r') || key.chars().any(char::is_control) {
+    if key.is_empty()
+        || key.contains('\n')
+        || key.contains('\r')
+        || key.chars().any(char::is_control)
+    {
         bail!("SSH authorized key must be a single printable line");
     }
     let mut fields = key.split_whitespace();
@@ -531,7 +537,10 @@ impl Runtime {
         if instance_id.len() > 255
             || !instance_id
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+                .all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
         {
             bail!("cloud-init instance-id contains unsupported characters");
         }
