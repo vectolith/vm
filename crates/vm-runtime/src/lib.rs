@@ -214,20 +214,43 @@ impl Runtime {
         }
 
         let firmware_vars_path = pidfile.with_extension("vars.fd");
+        let firmware_vars_size = fs::metadata(&firmware_vars_template)
+            .context("inspecting the host UEFI variable-store template")?
+            .len();
         match fs::symlink_metadata(&firmware_vars_path) {
-            Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => {}
+            Ok(metadata)
+                if metadata.file_type().is_file() && metadata.len() == firmware_vars_size => {}
+            Ok(metadata) if metadata.file_type().is_file() => bail!(
+                "per-VM UEFI variable store has the wrong size at {}: expected {} bytes, found {}",
+                firmware_vars_path.display(),
+                firmware_vars_size,
+                metadata.len()
+            ),
             Ok(_) => bail!(
-                "UEFI variable store is not a non-empty regular file: {}",
+                "UEFI variable store is not a regular file: {}",
                 firmware_vars_path.display()
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::copy(&firmware_vars_template, &firmware_vars_path)
-                    .with_context(|| {
-                        format!(
-                            "creating per-VM UEFI variable store at {}",
-                            firmware_vars_path.display()
-                        )
-                    })?;
+                match fs::copy(&firmware_vars_template, &firmware_vars_path) {
+                    Ok(copied) if copied == firmware_vars_size => {}
+                    Ok(copied) => {
+                        let _ = fs::remove_file(&firmware_vars_path);
+                        bail!(
+                            "copied UEFI variable store has the wrong size: expected {} bytes, copied {}",
+                            firmware_vars_size,
+                            copied
+                        );
+                    }
+                    Err(error) => {
+                        let _ = fs::remove_file(&firmware_vars_path);
+                        return Err(error).with_context(|| {
+                            format!(
+                                "creating per-VM UEFI variable store at {}",
+                                firmware_vars_path.display()
+                            )
+                        });
+                    }
+                }
             }
             Err(error) => return Err(error).context("inspecting per-VM UEFI variable store"),
         }
