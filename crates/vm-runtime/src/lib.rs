@@ -60,9 +60,8 @@ impl Runtime {
 
         let emulator =
             resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
-        let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
-        let _firmware_vars_template =
-            resolve_firmware_vars(self.arch).map_err(anyhow::Error::new)?;
+        let (firmware, _firmware_vars_template) =
+            resolve_firmware_pair(self.arch).map_err(anyhow::Error::new)?;
         let firmware_vars = pidfile.with_extension("vars.fd");
         let console_log = Self::console_log_path(pidfile);
         let virtio_console_log = Self::virtio_console_log_path(pidfile);
@@ -134,8 +133,8 @@ impl Runtime {
         }
         kvm_gate(Path::new("/dev/kvm")).map_err(anyhow::Error::new)?;
         let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
-        let firmware = resolve_firmware(self.arch).map_err(anyhow::Error::new)?;
-        let firmware_vars_template = resolve_firmware_vars(self.arch).map_err(anyhow::Error::new)?;
+        let (firmware, firmware_vars_template) =
+            resolve_firmware_pair(self.arch).map_err(anyhow::Error::new)?;
         if !config.storage.disk.is_file() {
             bail!(
                 "virtual disk does not exist: {}",
