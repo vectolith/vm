@@ -411,6 +411,10 @@ async fn main() -> Result<()> {
                     vm.storage.disk.display()
                 );
             }
+            let disk_info = vm_storage::inspect(&vm.storage.disk)?;
+            if disk_info.format != "qcow2" {
+                bail!("VM disk must be QCOW2, found {}", disk_info.format);
+            }
             let registry = open_registry(registry_path)?;
             registry.register(vm.clone(), qmp_socket, pidfile)?;
             println!("VM definition created: {} ({})", vm.vm.name, vm.vm.uuid);
