@@ -157,7 +157,7 @@ KEY=$("$BIN" register-api-key --application-id "$APP" --data-dir "$DATA" \
 echo "api key issued (${#KEY} bytes, prefix ${KEY:0:8})"
 
 step "register image"
-"$BIN" register-image --reference ubuntu-noble --guest-os linux --path "$IMAGE" --data-dir "$DATA" \
+"$BIN" register-image --reference ubuntu-resolute --guest-os linux --path "$IMAGE" --data-dir "$DATA" \
   || fail "image registration failed"
 
 start_daemon() {
@@ -282,7 +282,7 @@ SSH_OK=0
 for attempt in $(seq 1 12); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o ConnectTimeout=15 -o BatchMode=yes vectolith@127.0.0.1 \
+      -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       'echo CONNECTED; uname -srm; nproc; free -m | head -2; id' 2>&1); then
     echo "$OUT"
     SSH_OK=1
