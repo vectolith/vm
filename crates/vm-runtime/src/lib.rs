@@ -557,7 +557,7 @@ impl Runtime {
             contents
         } else {
             format!(
-                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_rootfs_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
+                "#cloud-config\nhostname: {}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n",
                 yaml_single_quoted(&hostname),
                 yaml_single_quoted(&user),
                 keys
