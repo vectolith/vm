@@ -503,7 +503,10 @@ async fn main() -> Result<()> {
             let mut ssh_private_key: Option<PathBuf> = None;
             if vm.cloud_init.enabled
                 && vm.cloud_init.user_data_file.is_none()
-                && vm.cloud_init.ssh_authorized_keys.is_empty()
+                && vm.cloud_init
+                    .ssh_authorized_keys
+                    .iter()
+                    .all(|key| key.trim().is_empty())
             {
                 if let Some(parent) = pidfile
                     .parent()
