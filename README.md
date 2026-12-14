@@ -123,12 +123,54 @@ vectolith-vm start configs/linux.toml \
 
 The output is the command assembled by the runtime code path. It is not a
 captured execution trace and does not prove that the host can boot the guest.
+Run the AArch64 form only on an AArch64 host:
+
+```sh
+vectolith-vm start configs/linux-aarch64.toml \
+  --qmp-socket /run/user/1000/vectolith/arm-example.sock \
+  --pidfile /run/user/1000/vectolith/arm-example.pid \
+  --dry-run
+```
+
+These are hand-assembled command previews from the same runtime argument path,
+not captured output from a QEMU process. Neither architecture's guest boot has
+been verified on the real target host by this documentation change.
+
+## Networking
+
+The default `user` mode uses QEMU user-mode NAT and supports outbound guest
+network access, including HTTPS destinations such as `api.github.com`, plus
+optional loopback-only SSH port forwarding. The `none` mode disables guest
+networking.
+
+For a host-managed bridge, create and attach a TAP interface before starting
+the VM. The bridge itself must already be configured with the desired uplink
+and network policy:
+
+```sh
+sudo ip tuntap add dev vmtap0 mode tap user "$USER"
+sudo ip link set dev vmtap0 master br0
+sudo ip link set dev vmtap0 up
+```
+
+Then configure the VM:
+
+```toml
+[network]
+mode = "tap"
+tap_interface = "vmtap0"
+```
+
+TAP mode does not use QEMU hostfwd; connect to the guest through the bridge's
+network. The daemon does not create bridges or TAP devices and does not change
+host firewall policy.
+
 ## Storage management
 
 Create and inspect QCOW2 disks through the VECTOLITH storage layer:
 
 ```sh
-vectolith-vm create-disk /var/lib/vectolith-vm/disks/linux.qcow2 40
+vectolith-vm create /var/lib/vectolith-vm/disks/linux.qcow2 40
 vectolith-vm inspect-disk /var/lib/vectolith-vm/disks/linux.qcow2
 ```
 
