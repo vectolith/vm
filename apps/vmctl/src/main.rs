@@ -6,7 +6,9 @@ use uuid::Uuid;
 use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConfig};
 use vm_runtime::{
     Runtime,
-    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars},
+    platform::{
+        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware, resolve_firmware_vars,
+    },
 };
 use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
 
@@ -79,7 +81,7 @@ enum Commands {
         pidfile: PathBuf,
         #[arg(long)]
         registry: Option<PathBuf>,
-        /// Print the exact assembled QEMU command without creating files or launching it.
+        /// Print the assembled QEMU command without creating files or launching it.
         #[arg(long)]
         dry_run: bool,
     },
@@ -432,7 +434,10 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             let mut ssh_private_key: Option<PathBuf> = None;
-            if vm.cloud_init.enabled && vm.cloud_init.user_data_file.is_none() && vm.cloud_init.ssh_authorized_keys.is_empty() {
+            if vm.cloud_init.enabled
+                && vm.cloud_init.user_data_file.is_none()
+                && vm.cloud_init.ssh_authorized_keys.is_empty()
+            {
                 let key_path = pidfile.with_extension("id_ed25519");
                 if !key_path.exists() {
                     let status = std::process::Command::new("ssh-keygen")
@@ -605,9 +610,14 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Status { qmp_socket, registry: registry_path } => {
+        Commands::Status {
+            qmp_socket,
+            registry: registry_path,
+        } => {
             let registry = open_registry(registry_path)?;
-            let record = registry.list()?.into_iter()
+            let record = registry
+                .list()?
+                .into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
             let arch = HostArch::detect();
@@ -625,17 +635,28 @@ async fn main() -> Result<()> {
                 Ok(path) => println!("UEFI variable-store template: {}", path.display()),
                 Err(error) => println!("UEFI variable-store template: unavailable ({error})"),
             }
-            println!("Per-VM UEFI variable store: {}", record.pidfile.with_extension("vars.fd").display());
+            println!(
+                "Per-VM UEFI variable store: {}",
+                record.pidfile.with_extension("vars.fd").display()
+            );
             println!("Disk: {}", record.config.storage.disk.display());
             match kvm_gate(std::path::Path::new("/dev/kvm")) {
                 Ok(()) => println!("KVM use: available (required)"),
                 Err(error) => println!("KVM use: unavailable ({error})"),
             }
-            println!("QMP status: {}", Runtime::qmp_command(&qmp_socket, "query-status").await?);
+            println!(
+                "QMP status: {}",
+                Runtime::qmp_command(&qmp_socket, "query-status").await?
+            );
         }
-        Commands::Logs { qmp_socket, registry: registry_path } => {
+        Commands::Logs {
+            qmp_socket,
+            registry: registry_path,
+        } => {
             let registry = open_registry(registry_path)?;
-            let record = registry.list()?.into_iter()
+            let record = registry
+                .list()?
+                .into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
             let serial_path = Runtime::console_log_path(&record.pidfile);
@@ -649,12 +670,21 @@ async fn main() -> Result<()> {
                 print!("{virtio_logs}");
             }
         }
-        Commands::Ssh { qmp_socket, identity_file, registry: registry_path } => {
+        Commands::Ssh {
+            qmp_socket,
+            identity_file,
+            registry: registry_path,
+        } => {
             let registry = open_registry(registry_path)?;
-            let record = registry.list()?.into_iter()
+            let record = registry
+                .list()?
+                .into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
-            let port = record.config.network.ssh_host_port
+            let port = record
+                .config
+                .network
+                .ssh_host_port
                 .context("VM has no SSH host port forwarding configured")?;
             let identity = identity_file.or_else(|| {
                 let candidate = record.pidfile.with_extension("id_ed25519");
@@ -665,7 +695,10 @@ async fn main() -> Result<()> {
             if let Some(identity) = identity {
                 command.arg("-i").arg(identity);
             }
-            let destination = format!("{}@127.0.0.1", record.config.cloud_init.user_or_default());
+            let destination = format!(
+                "{}@127.0.0.1",
+                record.config.cloud_init.user_or_default()
+            );
             println!("Connecting to {destination} on forwarded port {port}");
             command.arg(destination);
             let status = command.status().context("failed to launch ssh")?;
@@ -673,21 +706,36 @@ async fn main() -> Result<()> {
                 bail!("ssh exited with status {status}");
             }
         }
-        Commands::Resize { qmp_socket, size_gib, registry: registry_path } => {
+        Commands::Resize {
+            qmp_socket,
+            size_gib,
+            registry: registry_path,
+        } => {
             let registry = open_registry(registry_path)?;
-            let record = registry.list()?.into_iter()
+            let record = registry
+                .list()?
+                .into_iter()
                 .find(|item| item.qmp_socket == qmp_socket)
                 .context("VM not found in registry for this QMP socket")?;
-            if matches!(record.status, VmStatus::Starting | VmStatus::Running | VmStatus::Stopping)
-                || Runtime::is_running(&record.pidfile, &record.qmp_socket)?
+            if matches!(
+                record.status,
+                VmStatus::Starting | VmStatus::Running | VmStatus::Stopping
+            ) || Runtime::is_running(&record.pidfile, &record.qmp_socket)?
             {
                 bail!("VM disk resize requires the VM to be stopped");
             }
-            let bytes = size_gib.checked_mul(1024_u64.pow(3))
+            let bytes = size_gib
+                .checked_mul(1024_u64.pow(3))
                 .context("disk size in GiB overflows the supported byte range")?;
             let info = vm_storage::resize_qcow2(&record.config.storage.disk, bytes)?;
-            println!("Resized {} to {} GiB virtual capacity", info.path.display(), info.virtual_size_bytes / 1024_u64.pow(3));
-            println!("The guest filesystem may require an in-guest growpart/resize operation.");
+            println!(
+                "Resized {} to {} GiB virtual capacity",
+                info.path.display(),
+                info.virtual_size_bytes / 1024_u64.pow(3)
+            );
+            println!(
+                "The guest filesystem may require an in-guest growpart/resize operation."
+            );
         }
         Commands::Shutdown {
             qmp_socket,
