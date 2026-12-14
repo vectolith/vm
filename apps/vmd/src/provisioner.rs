@@ -875,7 +875,7 @@ fn build_vm_config(
         cloud_init: vm_core::CloudInitConfig {
             enabled: !instance.spec.ssh_authorized_keys.is_empty(),
             hostname: Some(format!("vct-{}", instance.id)),
-            user: Some("vectolith".into()),
+            user: Some("runner".into()),
             ssh_authorized_keys: instance.spec.ssh_authorized_keys.clone(),
             instance_id: cloud_init_instance_id,
         },
