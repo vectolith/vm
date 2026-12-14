@@ -39,7 +39,7 @@ pub enum StorageError {
     UnsupportedFormat,
     #[error("snapshot name must be 1-64 ASCII letters, digits, '-' or '_'")]
     InvalidSnapshotName,
-    #[error("qemu-img is unavailable or failed: {0}")]
+    #[error("qemu-img is unavailable or failed: {0}; install the qemu-utils package")]
     QemuImg(String),
     #[error("qemu-img returned invalid image metadata: {0}")]
     InvalidMetadata(String),
