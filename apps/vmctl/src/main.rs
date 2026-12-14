@@ -455,7 +455,7 @@ async fn main() -> Result<()> {
                         .arg("-f")
                         .arg(&key_path)
                         .status()
-                        .context("failed to run ssh-keygen for cloud-init access")?;
+                        .context("failed to run ssh-keygen for cloud-init access; install openssh-client")?;
                     if !status.success() {
                         bail!("ssh-keygen failed to create {}", key_path.display());
                     }
@@ -710,7 +710,7 @@ async fn main() -> Result<()> {
             );
             println!("Connecting to {destination} on forwarded port {port}");
             command.arg(destination);
-            let status = command.status().context("failed to launch ssh")?;
+            let status = command.status().context("failed to launch ssh; install openssh-client")?;
             if !status.success() {
                 bail!("ssh exited with status {status}");
             }
