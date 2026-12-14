@@ -535,7 +535,10 @@ mod tests {
     use std::fs;
 
     fn fake_bindir(tag: &str, binaries: &[&str]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vm-platform-test-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "vm-platform-test-{tag}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp bindir");
         for name in binaries {
@@ -564,8 +567,14 @@ mod tests {
         let dir = fake_bindir("emu-missing", &[]);
         let err = resolve_emulator(HostArch::Aarch64, &dir).unwrap_err();
         let text = err.to_string();
-        assert!(text.contains("qemu-system-arm"), "error should name the package: {text}");
-        assert!(text.contains("qemu-system-aarch64"), "error should name the binary: {text}");
+        assert!(
+            text.contains("qemu-system-arm"),
+            "error should name the package: {text}"
+        );
+        assert!(
+            text.contains("qemu-system-aarch64"),
+            "error should name the binary: {text}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -582,14 +591,20 @@ mod tests {
         }
         for path in HostArch::Aarch64.firmware_candidates() {
             assert!(path.contains("AAVMF") || path.contains("edk2"), "{path}");
-            assert!(!path.contains("OVMF"), "arm must never use x86 firmware: {path}");
+            assert!(
+                !path.contains("OVMF"),
+                "arm must never use x86 firmware: {path}"
+            );
         }
         for path in HostArch::X86_64.firmware_vars_candidates() {
             assert!(path.contains("OVMF") || path.contains("edk2"), "{path}");
         }
         for path in HostArch::Aarch64.firmware_vars_candidates() {
             assert!(path.contains("AAVMF") || path.contains("edk2"), "{path}");
-            assert!(!path.contains("OVMF"), "arm must never use x86 variable store: {path}");
+            assert!(
+                !path.contains("OVMF"),
+                "arm must never use x86 variable store: {path}"
+            );
         }
     }
 
@@ -621,7 +636,7 @@ mod tests {
         let dir = fake_bindir("kvm-file", &["not-a-device"]);
         let path = dir.join("not-a-device");
         let err = kvm_gate(&path).unwrap_err().to_string();
-        assert!(err.contains("not a device"), "{err}");
+        assert!(err.contains("not a character device"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -670,7 +685,10 @@ mod tests {
         assert!(line.contains("virtio-net-pci"), "{line}");
         assert!(line.contains("AAVMF_VARS.fd"), "{line}");
         assert!(line.contains("virtconsole"), "{line}");
-        assert!(!line.contains("q35"), "x86 machine type leaked into arm: {line}");
+        assert!(
+            !line.contains("q35"),
+            "x86 machine type leaked into arm: {line}"
+        );
         assert!(!line.contains("hda"), "{line}");
     }
 
