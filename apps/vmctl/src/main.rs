@@ -706,9 +706,13 @@ async fn main() -> Result<()> {
                 record.pidfile.with_extension("vars.fd").display()
             );
             println!("Disk: {}", record.config.storage.disk.display());
+            println!(
+                "Configured accelerator: {}",
+                record.config.hardware.acceleration
+            );
             match kvm_gate(std::path::Path::new("/dev/kvm")) {
-                Ok(()) => println!("KVM use: available (required)"),
-                Err(error) => println!("KVM use: unavailable ({error})"),
+                Ok(()) => println!("KVM device access: available"),
+                Err(error) => println!("KVM device access: unavailable ({error})"),
             }
             println!("Registry status: {}", record.status.as_str());
             if Runtime::is_running(&record.pidfile, &record.qmp_socket)? {
