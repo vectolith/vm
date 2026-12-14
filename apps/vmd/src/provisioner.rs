@@ -1107,6 +1107,10 @@ async fn delete_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(30)).await?;
     }
     let _ = std::fs::remove_file(Runtime::console_log_path(&pidfile));
+    let _ = std::fs::remove_file(Runtime::virtio_console_log_path(&pidfile));
+    let _ = std::fs::remove_file(pidfile.with_extension("vars.fd"));
+    let _ = std::fs::remove_file(pidfile.with_extension("seed.iso"));
+    let _ = std::fs::remove_dir_all(pidfile.with_extension("seed.d"));
     let _ = std::fs::remove_file(&pidfile);
     let _ = std::fs::remove_file(&qmp_socket);
     // A workspace volume is durable: deleting the instance releases the disk
