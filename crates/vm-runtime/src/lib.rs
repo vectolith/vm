@@ -752,7 +752,7 @@ impl Runtime {
             .arg(disk)
             .output()
             .await
-            .context("executing qemu-img info")?;
+            .context("executing qemu-img info; install the qemu-utils package")?;
         if !info.status.success() {
             bail!(
                 "qemu-img info failed: {}",
