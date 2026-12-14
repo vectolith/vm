@@ -378,9 +378,23 @@ impl Runtime {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| config.vm.uuid.to_string());
         let meta_data = format!("instance-id: {instance_id}\nlocal-hostname: {hostname}\n");
-        let user_data = format!(
-            "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\nusers:\n  - name: {user}\n    shell: /bin/sh\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ sh, -c, \"rc-update add sshd default 2>/dev/null || systemctl enable --now ssh 2>/dev/null || true\" ]\n  - [ sh, -c, \"rc-service sshd restart 2>/dev/null || true\" ]\n"
-        );
+        let user_data = if let Some(path) = &config.cloud_init.user_data_file {
+            let metadata = fs::symlink_metadata(path)
+                .with_context(|| format!("inspecting cloud-init override {}", path.display()))?;
+            if !metadata.file_type().is_file() {
+                bail!("cloud-init override must be a regular file: {}", path.display());
+            }
+            let contents = fs::read_to_string(path)
+                .with_context(|| format!("reading cloud-init override {}", path.display()))?;
+            if !contents.trim_start().starts_with("#cloud-config") {
+                bail!("cloud-init override must begin with #cloud-config");
+            }
+            contents
+        } else {
+            format!(
+                "#cloud-config\nhostname: {hostname}\nmanage_etc_hosts: true\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n  - name: {user}\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\n    ssh_authorized_keys:\n{keys}runcmd:\n  - [ systemctl, enable, --now, ssh ]\n"
+            )
+        };
         fs::write(seed_dir.join("meta-data"), meta_data)?;
         fs::write(seed_dir.join("user-data"), user_data)?;
         let _ = fs::remove_file(&seed_iso);
