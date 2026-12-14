@@ -108,10 +108,6 @@ impl HostArch {
                     "/usr/share/AAVMF/AAVMF_VARS.fd",
                 ),
                 (
-                    "/usr/share/AAVMF/AAVMF_CODE.ms.fd",
-                    "/usr/share/AAVMF/AAVMF_VARS.ms.fd",
-                ),
-                (
                     "/usr/share/edk2/aarch64/QEMU_EFI.fd",
                     "/usr/share/edk2/aarch64/QEMU_VARS.fd",
                 ),
