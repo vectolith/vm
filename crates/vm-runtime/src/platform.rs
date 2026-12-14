@@ -547,10 +547,18 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
 pub fn format_argv(argv: &[String]) -> String {
     argv.iter()
         .map(|arg| {
-            if arg.is_empty() || arg.contains(' ') || arg.contains('\'') {
-                format!("'{}'", arg.replace('\'', "'\\''"))
-            } else {
+            let shell_safe = !arg.is_empty()
+                && arg.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(
+                            byte,
+                            b'_' | b'-' | b'.' | b'/' | b':' | b'@' | b'%' | b'+' | b'=' | b','
+                        )
+                });
+            if shell_safe {
                 arg.clone()
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
             }
         })
         .collect::<Vec<String>>()
@@ -893,6 +901,22 @@ mod tests {
                 "40G",
             ]
         );
+    }
+
+    #[test]
+    fn dry_run_shell_quotes_all_arguments_with_metacharacters() {
+        let argv = vec![
+            "qemu-system-x86_64".to_owned(),
+            "/run/vectolith/vm.sock".to_owned(),
+            "name;touch /tmp/pwn".to_owned(),
+            "quote'value".to_owned(),
+            String::new(),
+        ];
+        let rendered = format_argv(&argv);
+        assert!(rendered.contains("'/run/vectolith/vm.sock'") == false);
+        assert!(rendered.contains("'name;touch /tmp/pwn'"));
+        assert!(rendered.contains("'quote'\\''value'"));
+        assert!(rendered.ends_with("''"));
     }
 
     #[test]
