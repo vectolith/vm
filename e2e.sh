@@ -299,7 +299,7 @@ step "ssh into guest on 127.0.0.1:$SSH_PORT"
 SSH_OK=0
 for attempt in $(seq 1 12); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" \
-      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
       -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       'echo CONNECTED; uname -srm; nproc; free -m | head -2; id' 2>&1); then
     echo "$OUT"
@@ -315,7 +315,7 @@ step "verify guest HTTPS egress to api.github.com"
 HTTPS_OK=0
 for attempt in $(seq 1 3); do
   if ssh -i "$SSH_KEY" -p "$SSH_PORT" \
-      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
       -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       'python3 -c "import urllib.request; response = urllib.request.urlopen(\"https://api.github.com/zen\", timeout=20); assert response.status == 200; print(\"HTTPS egress: ok\")"'; then
     HTTPS_OK=1
@@ -331,7 +331,7 @@ MARKER="persist-$(date +%s)-$$"
 WROTE=0
 for attempt in $(seq 1 6); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT" \
-      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
       -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       "printf '%s' '$MARKER' > workspace-keep.txt && cat workspace-keep.txt" 2>&1); then
     [ "$OUT" = "$MARKER" ] || fail "guest did not echo the marker back: $OUT"
@@ -381,7 +381,7 @@ step "read the marker back after stop/start"
 RESTORED=0
 for attempt in $(seq 1 12); do
   if OUT=$(ssh -i "$SSH_KEY" -p "$SSH_PORT_2" \
-      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
       -o ConnectTimeout=15 -o BatchMode=yes runner@127.0.0.1 \
       'cat workspace-keep.txt' 2>&1); then
     [ "$OUT" = "$MARKER" ] || fail "workspace lost the marker: expected $MARKER, got $OUT"
