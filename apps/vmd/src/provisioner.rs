@@ -573,11 +573,11 @@ async fn ensure_disk_allocation(
     operation_id: vm_core::OperationId,
     worker_id: &str,
     instance_id: vm_core::InstanceId,
-        backing_path: &std::path::Path,
-        image_reference: &str,
-        image_sha256: &str,
-        capacity_bytes: u64,
-    ) -> anyhow::Result<DiskAllocation> {
+    backing_path: &std::path::Path,
+    image_reference: &str,
+    image_sha256: &str,
+    capacity_bytes: u64,
+) -> anyhow::Result<DiskAllocation> {
     let expected_overlay = disk_root.overlay_path(instance_id);
     let mut allocation = match tenancy.get_disk_allocation(instance_id) {
         Ok(existing) => existing,
@@ -659,11 +659,11 @@ async fn ensure_disk_allocation(
             )?;
         }
     }
-        ensure_backing_integrity_metadata(
-            &allocation.overlay_path,
-            &expected_backing,
-            image_sha256,
-        )?;
+    ensure_backing_integrity_metadata(
+        &allocation.overlay_path,
+        &expected_backing,
+        image_sha256,
+    )?;
     Ok(allocation)
 }
 
