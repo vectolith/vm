@@ -308,9 +308,12 @@ impl Runtime {
         let mut command = Command::new(program);
         command.args(argv);
 
-        // The child records which errno stopped the cgroup migration so the
-        // failure is reported as what it is instead of a bare exec error.
-        let mut cgroup_errno = None;
+        // The child reports which errno stopped the cgroup migration so the
+        // failure is reported as what it is instead of a bare exec error. The
+        // report travels over a pipe: the child is forked from a multi-threaded
+        // process, so shared atomics written in the child are copy-on-write
+        // private and would never be visible to the parent.
+        let mut cgroup_pipe = None;
         if let Some(cgroup) = cgroup {
             let control_path = std::ffi::CString::new(
                 cgroup
@@ -320,20 +323,24 @@ impl Runtime {
                     .as_encoded_bytes(),
             )?;
             let cgroup_path = cgroup.path().to_path_buf();
-            let errno_slot = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
-            let child_errno = std::sync::Arc::clone(&errno_slot);
+            let mut fds = [0 as libc::c_int; 2];
+            let pipe_result =
+                unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+            if pipe_result != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("creating cgroup migration error pipe");
+            }
+            let (read_fd, write_fd) = (fds[0], fds[1]);
             unsafe {
                 command.pre_exec(move || {
-                    let record = |error: &std::io::Error| {
-                        child_errno.store(
-                            error.raw_os_error().unwrap_or(0),
-                            std::sync::atomic::Ordering::SeqCst,
-                        );
+                    let report = |errno: libc::c_int| {
+                        let bytes = errno.to_ne_bytes();
+                        let _ = libc::write(write_fd, bytes.as_ptr().cast(), bytes.len());
                     };
                     let fd = libc::open(control_path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
                     if fd < 0 {
                         let error = std::io::Error::last_os_error();
-                        record(&error);
+                        report(error.raw_os_error().unwrap_or(libc::EIO));
                         return Err(error);
                     }
                     let pid = libc::getpid().to_string();
@@ -345,19 +352,26 @@ impl Runtime {
                     };
                     libc::close(fd);
                     if let Some(error) = write_error {
-                        record(&error);
+                        report(error.raw_os_error().unwrap_or(libc::EIO));
                         return Err(error);
                     }
                     Ok(())
                 });
             }
-            cgroup_errno = Some((errno_slot, cgroup_path));
+            cgroup_pipe = Some((read_fd, write_fd, cgroup_path));
         }
-        let status = command.status().map_err(|error| match &cgroup_errno {
-            Some((errno_slot, cgroup_path))
-                if errno_slot.load(std::sync::atomic::Ordering::SeqCst) != 0 =>
-            {
-                let errno = errno_slot.load(std::sync::atomic::Ordering::SeqCst);
+        let status_result = command.status();
+        let cgroup_report = cgroup_pipe.as_ref().and_then(|(read_fd, write_fd, _)| {
+            let mut bytes = [0u8; 4];
+            let n = unsafe { libc::read(*read_fd, bytes.as_mut_ptr().cast(), bytes.len()) };
+            unsafe {
+                libc::close(*read_fd);
+                libc::close(*write_fd);
+            }
+            (n == 4).then(|| i32::from_ne_bytes(bytes))
+        });
+        let status = status_result.map_err(|error| match (&cgroup_pipe, cgroup_report) {
+            (Some((_, _, cgroup_path)), Some(errno)) => {
                 anyhow::anyhow!(
                     "failed to move QEMU into the instance cgroup {}: {}; cgroup v2 needs write access to the delegated subtree and the daemon itself must run inside that subtree",
                     cgroup_path.display(),

@@ -79,7 +79,10 @@ if [ -z "${VECTOLITH_VM_CGROUP_ROOT:-}" ]; then
   sudo mkdir -p "$CGROUP_ROOT"
   echo "+cpu +memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
   echo "+cpu +memory +pids" | sudo tee "$CGROUP_ROOT/cgroup.subtree_control" >/dev/null
-  sudo chown "$(id -u):$(id -g)" "$CGROUP_ROOT"
+  # cgroup v2 only allows migrating a process between sibling cgroups when the
+  # caller may write the common ancestor's cgroup.procs, so the delegated root's
+  # control files must be owned by the runner user too, not just the directory.
+  sudo chown -R "$(id -u):$(id -g)" "$CGROUP_ROOT"
   export VECTOLITH_VM_CGROUP_ROOT="$CGROUP_ROOT"
 fi
 echo "cgroup root: $VECTOLITH_VM_CGROUP_ROOT"
