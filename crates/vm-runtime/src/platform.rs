@@ -117,7 +117,10 @@ impl HostArch {
                     "/usr/share/OVMF/OVMF_CODE_4M.fd",
                     "/usr/share/OVMF/OVMF_VARS_4M.fd",
                 ),
-                ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+                (
+                    "/usr/share/OVMF/OVMF_CODE.fd",
+                    "/usr/share/OVMF/OVMF_VARS.fd",
+                ),
                 (
                     "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
                     "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
@@ -203,7 +206,10 @@ impl fmt::Display for PlatformError {
                     paths.join(", ")
                 )
             }
-            PlatformError::KvmUnavailable { path, failed_checks } => write!(
+            PlatformError::KvmUnavailable {
+                path,
+                failed_checks,
+            } => write!(
                 f,
                 "KVM is required and unavailable at {}: {}",
                 path.display(),
@@ -226,10 +232,7 @@ pub fn resolve_emulator(arch: HostArch, bindir: &Path) -> Result<PathBuf, Platfo
 /// Resolve the selected emulator from an injected PATH value. Keeping PATH
 /// injectable makes architecture selection testable without changing process
 /// environment or requiring QEMU on the test host.
-pub fn resolve_emulator_in_path(
-    arch: HostArch,
-    path: &OsStr,
-) -> Result<PathBuf, PlatformError> {
+pub fn resolve_emulator_in_path(arch: HostArch, path: &OsStr) -> Result<PathBuf, PlatformError> {
     let directories: Vec<PathBuf> = std::env::split_paths(path).collect();
     for directory in &directories {
         let candidate = directory.join(arch.emulator_binary());
@@ -380,10 +383,7 @@ pub fn kvm_gate(kvm_path: &Path) -> Result<(), PlatformError> {
                 ));
             }
         }
-        Err(err) => failed.push(format!(
-            "{} does not exist ({err})",
-            kvm_path.display()
-        )),
+        Err(err) => failed.push(format!("{} does not exist ({err})", kvm_path.display())),
     }
 
     match fs::OpenOptions::new().read(true).write(true).open(kvm_path) {
@@ -484,10 +484,7 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
         "-m".into(),
         cfg.memory_mib.to_string(),
         "-drive".into(),
-        format!(
-            "file={},format=qcow2,if=virtio",
-            cfg.disk.display()
-        ),
+        format!("file={},format=qcow2,if=virtio", cfg.disk.display()),
     ];
 
     match cfg.network_mode {
@@ -496,16 +493,12 @@ pub fn build_qemu_argv(cfg: &QemuConfig<'_>) -> Vec<String> {
             let interface = cfg.tap_interface.expect("validated TAP interface");
             argv.extend([
                 "-nic".into(),
-                format!(
-                    "tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"
-                ),
+                format!("tap,ifname={interface},script=no,downscript=no,model=virtio-net-pci"),
             ]);
         }
         _ => {
             let nic = match cfg.ssh_host_port {
-                Some(port) => format!(
-                    "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"
-                ),
+                Some(port) => format!("user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22"),
                 None => "user,model=virtio-net-pci".into(),
             };
             argv.extend(["-nic".into(), nic]);
@@ -604,9 +597,9 @@ fn sha256_hex(data: &[u8]) -> String {
         0xc67178f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-];
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
 
     let mut msg = data.to_vec();
     let bit_len = (data.len() as u64) * 8;
@@ -678,10 +671,8 @@ mod tests {
     use std::fs;
 
     fn fake_bindir(tag: &str, binaries: &[&str]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "vm-platform-test-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vm-platform-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp bindir");
         for name in binaries {
@@ -715,8 +706,14 @@ mod tests {
 
     #[test]
     fn host_machine_name_maps_only_supported_native_architectures() {
-        assert_eq!(HostArch::from_machine_name("x86_64"), Some(HostArch::X86_64));
-        assert_eq!(HostArch::from_machine_name("aarch64"), Some(HostArch::Aarch64));
+        assert_eq!(
+            HostArch::from_machine_name("x86_64"),
+            Some(HostArch::X86_64)
+        );
+        assert_eq!(
+            HostArch::from_machine_name("aarch64"),
+            Some(HostArch::Aarch64)
+        );
         assert_eq!(HostArch::from_machine_name("armv7l"), None);
         assert_eq!(HostArch::from_machine_name("i686"), None);
     }
@@ -725,11 +722,17 @@ mod tests {
     fn each_arch_selects_its_own_emulator() {
         let dir = fake_bindir("emu", &["qemu-system-x86_64", "qemu-system-aarch64"]);
         assert_eq!(
-            resolve_emulator(HostArch::X86_64, &dir).unwrap().file_name().unwrap(),
+            resolve_emulator(HostArch::X86_64, &dir)
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "qemu-system-x86_64"
         );
         assert_eq!(
-            resolve_emulator(HostArch::Aarch64, &dir).unwrap().file_name().unwrap(),
+            resolve_emulator(HostArch::Aarch64, &dir)
+                .unwrap()
+                .file_name()
+                .unwrap(),
             "qemu-system-aarch64"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -737,7 +740,10 @@ mod tests {
 
     #[test]
     fn injected_path_resolves_only_the_native_architecture_binary() {
-        let dir = fake_bindir("path-resolution", &["qemu-system-x86_64", "qemu-system-aarch64"]);
+        let dir = fake_bindir(
+            "path-resolution",
+            &["qemu-system-x86_64", "qemu-system-aarch64"],
+        );
         let path = dir.as_os_str();
         assert_eq!(
             resolve_emulator_in_path(HostArch::X86_64, path)
@@ -797,10 +803,7 @@ mod tests {
         let valid = directory.join("valid.fd");
         fs::write(&empty, b"").unwrap();
         fs::write(&valid, b"firmware").unwrap();
-        assert_eq!(
-            first_existing_file(&[empty, valid.clone()]),
-            Some(valid)
-        );
+        assert_eq!(first_existing_file(&[empty, valid.clone()]), Some(valid));
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -848,7 +851,10 @@ mod tests {
         for (code, vars) in HostArch::X86_64.firmware_pairs() {
             assert!(code.contains("OVMF") || code.contains("edk2"), "{code}");
             assert!(vars.contains("OVMF") || vars.contains("edk2"), "{vars}");
-            assert!(code.contains("4M") == vars.contains("4M"), "{code} / {vars}");
+            assert!(
+                code.contains("4M") == vars.contains("4M"),
+                "{code} / {vars}"
+            );
         }
         for (code, vars) in HostArch::Aarch64.firmware_pairs() {
             assert!(code.contains("AAVMF") || code.contains("edk2"), "{code}");
@@ -873,11 +879,8 @@ mod tests {
             arm_code
         );
         assert_eq!(
-            resolve_firmware_vars_from_candidates(
-                HostArch::Aarch64,
-                vec![arm_vars.clone()]
-            )
-            .unwrap(),
+            resolve_firmware_vars_from_candidates(HostArch::Aarch64, vec![arm_vars.clone()])
+                .unwrap(),
             arm_vars
         );
 
@@ -936,10 +939,7 @@ mod tests {
     fn kvm_gate_checks_the_kernel_api_version_on_character_devices() {
         let error = kvm_gate(Path::new("/dev/null")).unwrap_err().to_string();
         assert!(error.contains("KVM is required"), "{error}");
-        assert!(
-            error.contains("KVM_GET_API_VERSION returned"),
-            "{error}"
-        );
+        assert!(error.contains("KVM_GET_API_VERSION returned"), "{error}");
     }
 
     #[test]

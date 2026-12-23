@@ -4,6 +4,10 @@ pub mod qmp_inventory;
 pub mod recovery;
 pub mod startup;
 
+use crate::platform::{
+    HostArch, QemuConfig, build_qemu_argv, format_argv, kvm_gate, resolve_emulator_from_path,
+    resolve_firmware_pair,
+};
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
@@ -15,10 +19,6 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     time::{Duration, Instant, sleep},
-};
-use crate::platform::{
-    HostArch, QemuConfig, build_qemu_argv, format_argv, kvm_gate,
-    resolve_emulator_from_path, resolve_firmware_pair,
 };
 use vm_core::{GuestArchitecture, VmConfig};
 
@@ -46,9 +46,7 @@ fn valid_cloud_init_username(value: &str) -> bool {
         && bytes.len() <= 32
         && (bytes[0].is_ascii_lowercase() || bytes[0] == b'_')
         && bytes[1..].iter().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || matches!(*byte, b'_' | b'-')
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'_' | b'-')
         })
 }
 
@@ -124,12 +122,7 @@ impl Default for Runtime {
 impl Runtime {
     /// Assemble the same architecture-specific QEMU command used by startup,
     /// without probing KVM, creating files, or launching a process.
-    pub fn dry_run(
-        &self,
-        config: &VmConfig,
-        qmp_socket: &Path,
-        pidfile: &Path,
-    ) -> Result<String> {
+    pub fn dry_run(&self, config: &VmConfig, qmp_socket: &Path, pidfile: &Path) -> Result<String> {
         config.validate_for_initial_backend()?;
         let guest_arch = match config.vm.architecture {
             GuestArchitecture::X86_64 => HostArch::X86_64,
@@ -143,8 +136,7 @@ impl Runtime {
             );
         }
 
-        let emulator =
-            resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
+        let emulator = resolve_emulator_from_path(self.arch).map_err(anyhow::Error::new)?;
         let (firmware, _firmware_vars_template) =
             resolve_firmware_pair(self.arch).map_err(anyhow::Error::new)?;
         let firmware_vars = pidfile.with_extension("vars.fd");
@@ -451,10 +443,7 @@ impl Runtime {
         Self::verify_backing_image_integrity_with_qemu_img(disk, Path::new("qemu-img"))
     }
 
-    fn verify_backing_image_integrity_with_qemu_img(
-        disk: &Path,
-        qemu_img: &Path,
-    ) -> Result<()> {
+    fn verify_backing_image_integrity_with_qemu_img(disk: &Path, qemu_img: &Path) -> Result<()> {
         let integrity_path = disk.with_extension("backing.sha256");
         let integrity_metadata = match fs::symlink_metadata(&integrity_path) {
             Ok(metadata) if metadata.file_type().is_file() => Some(metadata),
@@ -500,8 +489,9 @@ impl Runtime {
             }
             return Ok(());
         };
-        let backing_name = backing_name
-            .context("backing-image integrity metadata exists but the QCOW2 disk has no backing file")?;
+        let backing_name = backing_name.context(
+            "backing-image integrity metadata exists but the QCOW2 disk has no backing file",
+        )?;
         let contents = fs::read_to_string(&integrity_path)
             .with_context(|| format!("reading {}", integrity_path.display()))?;
         let mut lines = contents.lines();
@@ -516,9 +506,7 @@ impl Runtime {
             .trim();
         if !expected_backing.is_absolute()
             || expected_sha256.len() != 64
-            || !expected_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
+            || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             bail!(
                 "backing-image integrity metadata is malformed: {}",
@@ -580,12 +568,9 @@ impl Runtime {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| config.vm.uuid.to_string());
         if instance_id.len() > 255
-            || !instance_id
-                .bytes()
-                .all(|byte| {
-                    byte.is_ascii_alphanumeric()
-                        || matches!(byte, b'-' | b'_' | b'.' | b':')
-                })
+            || !instance_id.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+            })
         {
             bail!("cloud-init instance-id contains unsupported characters");
         }
@@ -596,12 +581,18 @@ impl Runtime {
         );
         let user_data = if let Some(path) = &config.cloud_init.user_data_file {
             if !path.is_absolute() {
-                bail!("cloud-init override path must be absolute: {}", path.display());
+                bail!(
+                    "cloud-init override path must be absolute: {}",
+                    path.display()
+                );
             }
             let metadata = fs::symlink_metadata(path)
                 .with_context(|| format!("inspecting cloud-init override {}", path.display()))?;
             if !metadata.file_type().is_file() {
-                bail!("cloud-init override must be a regular file: {}", path.display());
+                bail!(
+                    "cloud-init override must be a regular file: {}",
+                    path.display()
+                );
             }
             let contents = fs::read_to_string(path)
                 .with_context(|| format!("reading cloud-init override {}", path.display()))?;
@@ -614,11 +605,7 @@ impl Runtime {
             if !valid_cloud_init_username(&user) {
                 bail!("cloud-init user must be a valid Linux account name");
             }
-            render_generated_cloud_config(
-                &hostname,
-                &user,
-                &config.cloud_init.ssh_authorized_keys,
-            )?
+            render_generated_cloud_config(&hostname, &user, &config.cloud_init.ssh_authorized_keys)?
         };
         fs::write(seed_dir.join("meta-data"), meta_data)?;
         fs::write(seed_dir.join("user-data"), user_data)?;
@@ -943,7 +930,6 @@ impl Runtime {
     }
 }
 
-
 #[cfg(test)]
 mod cloud_init_tests {
     use super::*;
@@ -952,10 +938,8 @@ mod cloud_init_tests {
     fn boot_integrity_check_rejects_a_modified_cloud_backing_image() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = std::env::temp_dir().join(format!(
-            "vm-runtime-integrity-test-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("vm-runtime-integrity-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
 
@@ -978,11 +962,7 @@ mod cloud_init_tests {
         let integrity_path = disk.with_extension("backing.sha256");
         std::fs::write(
             integrity_path,
-            format!(
-                "{}\n{}\n",
-                backing_path.display(),
-                "0".repeat(64)
-            ),
+            format!("{}\n{}\n", backing_path.display(), "0".repeat(64)),
         )
         .unwrap();
 
@@ -1010,7 +990,9 @@ mod cloud_init_tests {
         assert!(valid_cloud_init_override("#cloud-config\nusers: []\n"));
         assert!(valid_cloud_init_override("#cloud-config\r\nusers: []\r\n"));
         assert!(!valid_cloud_init_override("  #cloud-config\nusers: []\n"));
-        assert!(!valid_cloud_init_override("#cloud-config-extra\nusers: []\n"));
+        assert!(!valid_cloud_init_override(
+            "#cloud-config-extra\nusers: []\n"
+        ));
     }
 
     #[test]
@@ -1030,7 +1012,10 @@ mod cloud_init_tests {
     fn generated_cloud_config_quotes_authorized_keys() {
         let keys = vec!["ssh-ed25519 QUJDREVGR0g= runner".to_owned()];
         let config = render_generated_cloud_config("vm-runner", "runner", &keys).unwrap();
-        assert!(config.contains("    ssh_authorized_keys:\n      - 'ssh-ed25519 QUJDREVGR0g= runner'\n"));
+        assert!(
+            config
+                .contains("    ssh_authorized_keys:\n      - 'ssh-ed25519 QUJDREVGR0g= runner'\n")
+        );
     }
 
     #[test]

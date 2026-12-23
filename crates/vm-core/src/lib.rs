@@ -221,7 +221,10 @@ impl VmConfig {
         if self.network.ssh_host_port.is_some() && self.network.mode != "user" {
             return Err(ConfigError::SshForwardNeedsUserNetwork);
         }
-        match (self.network.mode.as_str(), self.network.tap_interface.as_deref()) {
+        match (
+            self.network.mode.as_str(),
+            self.network.tap_interface.as_deref(),
+        ) {
             ("tap", Some(name))
                 if !name.is_empty()
                     && name.len() <= 15

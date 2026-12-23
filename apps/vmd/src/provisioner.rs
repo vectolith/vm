@@ -1,10 +1,6 @@
 use anyhow::Context;
 use std::{
-    ffi::CString,
-    os::unix::ffi::OsStrExt,
-    path::PathBuf,
-    process::Command,
-    sync::Arc,
+    ffi::CString, os::unix::ffi::OsStrExt, path::PathBuf, process::Command, sync::Arc,
     time::Duration,
 };
 use tokio::time::sleep;
@@ -15,9 +11,7 @@ use vm_core::{
 use vm_runtime::{
     Runtime,
     cgroup::{CgroupLimits, InstanceCgroup, require_leaf_placement, validate_delegated_root},
-    platform::{
-        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair,
-    },
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair},
 };
 use vm_state::{
     DiskAllocation, DiskAllocationStatus, HostCapacityLimits, Registry, TenancyStore,
@@ -659,11 +653,7 @@ async fn ensure_disk_allocation(
             )?;
         }
     }
-    ensure_backing_integrity_metadata(
-        &allocation.overlay_path,
-        &expected_backing,
-        image_sha256,
-    )?;
+    ensure_backing_integrity_metadata(&allocation.overlay_path, &expected_backing, image_sha256)?;
     Ok(allocation)
 }
 
@@ -672,10 +662,7 @@ fn ensure_backing_integrity_metadata(
     backing: &std::path::Path,
     expected_sha256: &str,
 ) -> anyhow::Result<()> {
-    if expected_sha256.len() != 64
-        || !expected_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         anyhow::bail!("managed image has an invalid SHA-256 digest");
     }

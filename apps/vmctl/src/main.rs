@@ -6,9 +6,7 @@ use uuid::Uuid;
 use vm_core::{Application, ApplicationId, ManagedImage, Tenant, TenantId, VmConfig};
 use vm_runtime::{
     Runtime,
-    platform::{
-        HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair,
-    },
+    platform::{HostArch, kvm_gate, resolve_emulator_from_path, resolve_firmware_pair},
 };
 use vm_state::{Registry, RegistryError, TenancyStore, VmStatus};
 
@@ -355,10 +353,13 @@ async fn main() -> Result<()> {
             })?;
             let expected = expected.trim();
             if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                bail!("invalid published SHA-256 sidecar: {}", checksum_path.display());
+                bail!(
+                    "invalid published SHA-256 sidecar: {}",
+                    checksum_path.display()
+                );
             }
-            let backing_image = fs::canonicalize(&backing_image)
-                .context("resolving verified cloud image path")?;
+            let backing_image =
+                fs::canonicalize(&backing_image).context("resolving verified cloud image path")?;
             let actual = vm_state::sha256_file(&backing_image)?;
             if !actual.eq_ignore_ascii_case(expected) {
                 bail!(
@@ -376,11 +377,8 @@ async fn main() -> Result<()> {
             let bytes = size_gib
                 .checked_mul(1024_u64.pow(3))
                 .context("overlay size in GiB overflows the supported byte range")?;
-            let info = vm_storage::create_qcow2_overlay_with_capacity(
-                &backing_image,
-                &target,
-                bytes,
-            )?;
+            let info =
+                vm_storage::create_qcow2_overlay_with_capacity(&backing_image, &target, bytes)?;
             let integrity = format!("{}\n{}\n", backing_image.display(), expected);
             if let Err(error) = fs::write(&integrity_path, integrity) {
                 let _ = fs::remove_file(&target);
@@ -504,15 +502,13 @@ async fn main() -> Result<()> {
             let mut ssh_private_key: Option<PathBuf> = None;
             if vm.cloud_init.enabled
                 && vm.cloud_init.user_data_file.is_none()
-                && vm.cloud_init
+                && vm
+                    .cloud_init
                     .ssh_authorized_keys
                     .iter()
                     .all(|key| key.trim().is_empty())
             {
-                if let Some(parent) = pidfile
-                    .parent()
-                    .filter(|path| !path.as_os_str().is_empty())
-                {
+                if let Some(parent) = pidfile.parent().filter(|path| !path.as_os_str().is_empty()) {
                     fs::create_dir_all(parent).with_context(|| {
                         format!("creating VM runtime directory {}", parent.display())
                     })?;
@@ -791,13 +787,12 @@ async fn main() -> Result<()> {
             if let Some(identity) = identity {
                 command.arg("-i").arg(identity);
             }
-            let destination = format!(
-                "{}@127.0.0.1",
-                record.config.cloud_init.user_or_default()
-            );
+            let destination = format!("{}@127.0.0.1", record.config.cloud_init.user_or_default());
             println!("Connecting to {destination} on forwarded port {port}");
             command.arg(destination);
-            let status = command.status().context("failed to launch ssh; install openssh-client")?;
+            let status = command
+                .status()
+                .context("failed to launch ssh; install openssh-client")?;
             if !status.success() {
                 bail!("ssh exited with status {status}");
             }
@@ -829,9 +824,7 @@ async fn main() -> Result<()> {
                 info.path.display(),
                 info.virtual_size_bytes / 1024_u64.pow(3)
             );
-            println!(
-                "The guest filesystem may require an in-guest growpart/resize operation."
-            );
+            println!("The guest filesystem may require an in-guest growpart/resize operation.");
         }
         Commands::Shutdown {
             qmp_socket,
