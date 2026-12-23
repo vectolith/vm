@@ -696,6 +696,9 @@ async fn main() -> anyhow::Result<()> {
     let recovery = reconcile_before_ready(&registry, &tenancy).await?;
     let unresolved = recovery.unresolved() + usize::from(host_profile.is_none());
     let is_ready = recovery.is_ready() && host_profile.is_some();
+    if !recovery.is_ready() {
+        eprintln!("VECTOLITH VM startup recovery is unresolved: {recovery:?}");
+    }
     let acceleration = host_profile
         .as_ref()
         .map(|profile| profile.acceleration.clone());
