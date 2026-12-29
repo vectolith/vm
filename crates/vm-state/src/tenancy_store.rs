@@ -4428,7 +4428,8 @@ mod volume_store_tests {
                 backing_path: backing.clone(),
                 virtual_size_bytes: 1024 * 1024,
                 enabled: true,
-            }).unwrap();
+            })
+            .unwrap();
             let volume = store.create_volume(NewVolume {
                 id: VolumeId::new(),
                 application_id: app.id,
@@ -4437,7 +4438,8 @@ mod volume_store_tests {
                 image_reference: "linux:volume-reopen".into(),
                 disk_path: volume_path(),
                 capacity_bytes: 8 * 1024 * 1024,
-            }).unwrap()
+            })
+            .unwrap()
         };
 
         let reopened = TenancyStore::open(&database).unwrap();
