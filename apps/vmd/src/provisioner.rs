@@ -692,6 +692,25 @@ fn ensure_backing_integrity_metadata(
     Ok(())
 }
 
+/// QEMU itself consumes host memory in addition to guest RAM. Reserve
+/// and enforce a fixed 256 MiB per-instance overhead so the cgroup ceiling
+/// does not equal guest RAM and immediately OOM the emulator.
+const QEMU_MEMORY_OVERHEAD_MIB: u64 = 256;
+
+/// Host memory reserved for an instance: guest RAM plus the emulator overhead.
+/// Provisioning and every later start must agree on this value because the
+/// reservation is idempotent only for an identical request.
+fn reserved_host_memory_mib(instance: &vm_core::Instance) -> anyhow::Result<u64> {
+    instance
+        .spec
+        .resources
+        .memory_mib
+        .checked_add(QEMU_MEMORY_OVERHEAD_MIB)
+        .ok_or_else(|| {
+            anyhow::anyhow!("guest memory plus QEMU overhead overflows host reservation")
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn provision_one(
     tenancy: &TenancyStore,
@@ -710,18 +729,7 @@ async fn provision_one(
     tenancy.ensure_tenant_enabled(application_id, tenant_id)?;
     let instance = tenancy.get_instance(application_id, tenant_id, instance_id)?;
     let image = tenancy.resolve_image_for_instance(&instance.spec)?;
-    // QEMU itself consumes host memory in addition to guest RAM. Reserve
-    // and enforce a fixed 256 MiB per-instance overhead so the cgroup ceiling
-    // does not equal guest RAM and immediately OOM the emulator.
-    const QEMU_MEMORY_OVERHEAD_MIB: u64 = 256;
-    let host_memory_reservation_mib = instance
-        .spec
-        .resources
-        .memory_mib
-        .checked_add(QEMU_MEMORY_OVERHEAD_MIB)
-        .ok_or_else(|| {
-            anyhow::anyhow!("guest memory plus QEMU overhead overflows host reservation")
-        })?;
+    let host_memory_reservation_mib = reserved_host_memory_mib(&instance)?;
     tenancy.reserve_instance_capacity(
         instance_id,
         instance.spec.resources.vcpus,
@@ -1044,7 +1052,7 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     tenancy.reserve_instance_capacity(
         *instance_id,
         instance.spec.resources.vcpus,
-        instance.spec.resources.memory_mib,
+        reserved_host_memory_mib(&instance)?,
         instance.spec.resources.disk_capacity_bytes,
         *capacity,
     )?;
