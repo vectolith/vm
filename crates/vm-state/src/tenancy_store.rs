@@ -4396,8 +4396,10 @@ mod volume_store_tests {
 
     #[test]
     fn application_credentials_and_workspace_volumes_survive_database_reopen() {
-        let database = std::env::temp_dir()
-            .join(format!("vectolith-volume-reopen-{}.sqlite3", uuid::Uuid::new_v4()));
+        let database = std::env::temp_dir().join(format!(
+            "vectolith-volume-reopen-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
         let app = Application {
             id: ApplicationId::new(),
             name: "volume-reopen".into(),
@@ -4411,8 +4413,8 @@ mod volume_store_tests {
             enabled: true,
         };
         let api_key = "persisted-api-key-for-restart-test-0001";
-        let backing = std::env::temp_dir()
-            .join(format!("vol-reopen-image-{}.qcow2", uuid::Uuid::new_v4()));
+        let backing =
+            std::env::temp_dir().join(format!("vol-reopen-image-{}.qcow2", uuid::Uuid::new_v4()));
         let volume = {
             let store = TenancyStore::open(&database).unwrap();
             store.register_application(app.clone()).unwrap();
@@ -4420,26 +4422,28 @@ mod volume_store_tests {
             store.register_api_key(app.id, api_key).unwrap();
             std::fs::write(&backing, b"volume reopen image").unwrap();
             let digest = sha256_file(&backing).unwrap();
-            store.register_managed_image(ManagedImage {
-                reference: "linux:volume-reopen".into(),
-                guest_os: "linux".into(),
-                format: "qcow2".into(),
-                sha256: digest,
-                backing_path: backing.clone(),
-                virtual_size_bytes: 1024 * 1024,
-                enabled: true,
-            })
-            .unwrap();
-            let volume = store.create_volume(NewVolume {
-                id: VolumeId::new(),
-                application_id: app.id,
-                tenant_id: tenant.id,
-                idempotency_key: "volume-reopen-key".into(),
-                image_reference: "linux:volume-reopen".into(),
-                disk_path: volume_path(),
-                capacity_bytes: 8 * 1024 * 1024,
-            })
-            .unwrap();
+            store
+                .register_managed_image(ManagedImage {
+                    reference: "linux:volume-reopen".into(),
+                    guest_os: "linux".into(),
+                    format: "qcow2".into(),
+                    sha256: digest,
+                    backing_path: backing.clone(),
+                    virtual_size_bytes: 1024 * 1024,
+                    enabled: true,
+                })
+                .unwrap();
+            let volume = store
+                .create_volume(NewVolume {
+                    id: VolumeId::new(),
+                    application_id: app.id,
+                    tenant_id: tenant.id,
+                    idempotency_key: "volume-reopen-key".into(),
+                    image_reference: "linux:volume-reopen".into(),
+                    disk_path: volume_path(),
+                    capacity_bytes: 8 * 1024 * 1024,
+                })
+                .unwrap();
             volume
         };
 
