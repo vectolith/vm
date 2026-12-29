@@ -32,6 +32,30 @@ Disabled application: \`403 application_disabled\`.
 usable \`/dev/kvm\`, the architecture-matched QEMU binary, and matching UEFI
 firmware. TCG software emulation is disabled; there is no automatic fallback.
 
+## Workspace volumes
+
+Workspace volumes are persistent qcow2 overlays created from a registered managed image. Every volume endpoint is scoped to the authenticated application and tenant.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | /v1/volumes | Create a volume using an idempotency key, image reference and byte capacity |
+| GET | /v1/tenants/{external_subject}/volumes | List the tenant's volumes |
+| GET | /v1/tenants/{external_subject}/volumes/{volume_id} | Read one tenant-owned volume, including after daemon restart |
+| DELETE | /v1/tenants/{external_subject}/volumes/{volume_id} | Delete a detached volume; attached volumes return 409 |
+
+Create request:
+
+```json
+{
+  "external_subject": "acct_123",
+  "idempotency_key": "workspace-2026-12-29-0001",
+  "image_reference": "ubuntu-resolute",
+  "capacity_bytes": 8589934592
+}
+```
+
+A volume ID that does not exist or belongs to another application or tenant returns `404 volume_not_found`. Reusing an idempotency key with a different image or capacity returns `409 idempotency_conflict`.
+
 ## Provision an instance
 
 \`POST /v1/instances\`
