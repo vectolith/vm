@@ -427,6 +427,36 @@ mod tests {
     }
 
     #[test]
+    fn reapplies_persisted_limits_to_an_existing_empty_instance_cgroup() {
+        let root =
+            std::env::temp_dir().join(format!("vct-cgroup-restore-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = root.join(&id);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("memory.max"), "max").unwrap();
+        fs::write(path.join("cpu.max"), "max 100000").unwrap();
+        fs::write(path.join("pids.max"), "max").unwrap();
+        fs::write(path.join("cgroup.procs"), "").unwrap();
+
+        let expected = CgroupLimits {
+            memory_max_bytes: 3 * 1024 * 1024 * 1024,
+            cpu_quota_micros: 200_000,
+            cpu_period_micros: 100_000,
+            pids_max: 4096,
+        };
+        let cgroup = InstanceCgroup::create(&root, &id, expected).unwrap();
+        assert_eq!(cgroup.limits().unwrap(), expected);
+        assert!(cgroup.is_empty().unwrap());
+
+        for control in ["memory.max", "cpu.max", "pids.max", "cgroup.procs"] {
+            fs::remove_file(path.join(control)).unwrap();
+        }
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn reads_back_enforced_limits_and_reports_empty_groups() {
         let root =
             std::env::temp_dir().join(format!("vct-cgroup-controls-{}", uuid::Uuid::new_v4()));
