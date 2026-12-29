@@ -2,7 +2,7 @@
 #
 # ubuntu-tcg-devbox.sh
 #
-# Local Ubuntu 24.04 dev box using QEMU TCG (software emulation).
+# Local Ubuntu 26.04 LTS dev box using QEMU TCG (software emulation).
 # No cloud account, paid service, KVM, or nested virtualization required.
 #
 # Usage:
@@ -44,11 +44,11 @@ VM_RAM_MIB="${VM_RAM_MIB:-3072}"
 VM_SYSTEM_DISK="${VM_SYSTEM_DISK:-24G}"
 VM_WORK_DISK="${VM_WORK_DISK:-16G}"
 SSH_PORT="${SSH_PORT:-2222}"
-UBUNTU_RELEASE="${UBUNTU_RELEASE:-noble}"
-BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/${UBUNTU_RELEASE}/current/${UBUNTU_RELEASE}-server-cloudimg-amd64.img}"
-BASE="$IMAGES/ubuntu-${UBUNTU_RELEASE}-server-cloudimg-amd64.img"
+UBUNTU_VERSION="${UBUNTU_VERSION:-26.04}"
+BASE_URL="${BASE_URL:-https://cloud-images.ubuntu.com/releases/${UBUNTU_VERSION}/release/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img}"
+BASE="$IMAGES/ubuntu-${UBUNTU_VERSION}-server-cloudimg-amd64.img"
 BASE_SHA="$BASE.sha256"
-OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}.qcow2}"
+OVERLAY="${OVERLAY:-$OVERLAYS/${VM_NAME}-ubuntu-${UBUNTU_VERSION}.qcow2}"
 WORK_DISK="$IMAGES/${VM_NAME}-work.qcow2"
 SEED_ISO="$SEEDS/${VM_NAME}-seed.iso"
 PIDFILE="$RUN/qemu.pid"
@@ -246,7 +246,7 @@ fetch_base() {
 
   local expected actual filename manifest_name
   filename="$(basename "$BASE")"
-  # Ubuntu names the image by release (noble-server-cloudimg-amd64.img) while
+  # Ubuntu names the image by release (ubuntu-26.04-server-cloudimg-amd64.img) while
   # this script stores it with an ubuntu- prefix, so try the exact name first
   # and then the name without that prefix.
   manifest_name="$filename"
@@ -327,23 +327,22 @@ packages:
 bootcmd:
   - |
     set -Eeuo pipefail
+    for _ in \$(seq 1 20); do
+      [ -b /dev/vdb ] && break
+      sleep 0.25
+    done
     if [ ! -b /dev/vdb ]; then
       exit 0
     fi
-    # Never partition or format a disk that already contains a filesystem.
-    if [ ! -b /dev/vdb1 ]; then
-      if blkid -o value -s TYPE /dev/vdb >/dev/null 2>&1; then
-        exit 0
-      fi
-      printf 'label: gpt\ntype=linux\n' | sfdisk -q /dev/vdb
-      partprobe /dev/vdb || true
-      udevadm settle || true
-      for _ in \$(seq 1 20); do
-        [ -b /dev/vdb1 ] && break
-        sleep 0.25
-      done
+    # Never format a disk that already contains a filesystem. Older work disks
+    # may carry a partition (vdb1); fresh disks are formatted whole, which
+    # avoids depending on partitioning tools in the base cloud image.
+    if blkid -o value -s TYPE /dev/vdb >/dev/null 2>&1; then
+      exit 0
     fi
-    if [ -b /dev/vdb1 ] && ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
+    if [ ! -b /dev/vdb1 ]; then
+      mkfs.ext4 -F -L work /dev/vdb
+    elif ! blkid -o value -s TYPE /dev/vdb1 >/dev/null 2>&1; then
       mkfs.ext4 -L work /dev/vdb1
     fi
 runcmd:
@@ -420,7 +419,7 @@ write_files:
       echo "Started tmux session \$name"
   - path: /etc/motd
     content: |
-      Local Ubuntu 24.04 TCG dev box.
+      Local Ubuntu ${UBUNTU_VERSION} LTS TCG dev box.
       Use vm-task COMMAND ... for logged foreground tasks.
       Use tmux for interactive work; vm-task-start NAME COMMAND ... for detached tasks.
 EOF
@@ -510,7 +509,7 @@ build_seed_drive_args() {
 }
 
 wait_for_ssh() {
-  local timeout_seconds="${SSH_WAIT_TIMEOUT:-600}"
+  local timeout_seconds="${SSH_WAIT_TIMEOUT:-1800}"
   local started="$SECONDS" elapsed
 
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || die "SSH_WAIT_TIMEOUT must be a non-negative integer."
@@ -524,8 +523,21 @@ wait_for_ssh() {
         if timeout 40 ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
           -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
           -p "$SSH_PORT" -i "$SSH_KEY" "$GUEST_USER@127.0.0.1" true >/dev/null 2>&1; then
-          say "SSH login succeeded after ${elapsed}s."
-          return 0
+          say "SSH login succeeded after ${elapsed}s; waiting for cloud-init to complete."
+          local remaining=$(( timeout_seconds - elapsed ))
+          if (( remaining <= 0 )); then
+            remaining=60
+          fi
+          if timeout "$remaining" ssh -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -p "$SSH_PORT" -i "$SSH_KEY" "$GUEST_USER@127.0.0.1" \
+            'cloud-init status --wait'; then
+            say "cloud-init completed after $(( SECONDS - started ))s; guest is ready."
+            return 0
+          fi
+          say "cloud-init did not complete within ${timeout_seconds}s. Last 40 lines of $SERIAL_LOG:"
+          tail -n 40 "$SERIAL_LOG" 2>/dev/null || say "Serial console log is not present."
+          return 1
         fi
     elapsed=$(( SECONDS - started ))
     if (( elapsed >= timeout_seconds )); then
@@ -720,7 +732,9 @@ status_vm() {
   say "System overlay: $OVERLAY"
   say "Work disk: $WORK_DISK"
   say "Serial log: $SERIAL_LOG"
-  if have qemu-img && [[ -e "$OVERLAY" ]]; then qemu-img info "$OVERLAY"; fi
+  if have qemu-img && [[ -e "$OVERLAY" ]]; then
+    qemu-img info --force-share "$OVERLAY" || say "WARNING: could not read system overlay info (it may be locked by the running VM)."
+  fi
 }
 
 snapshot_vm() {
