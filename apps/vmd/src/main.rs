@@ -268,7 +268,7 @@ async fn create_volume(
         .volumes
         .disk_path(volume_id)
         .map_err(|_| volume_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_unavailable"))?;
-    tracing::info!(volume_id = %volume_id, capacity_bytes = request.capacity_bytes, "creating workspace volume record");
+    eprintln!("creating workspace volume record: id={volume_id} capacity_bytes={}", request.capacity_bytes);
     let record = state
         .tenancy
         .create_volume(NewVolume {
@@ -281,15 +281,15 @@ async fn create_volume(
             capacity_bytes: request.capacity_bytes,
         })
         .map_err(api_error)?;
-    tracing::info!(volume_id = %volume_id, "materializing workspace volume");
+    eprintln!("materializing workspace volume: id={volume_id}");
     if let Err(error) = materialize_volume(&state.tenancy, &record, &image).await {
-        tracing::error!(volume_id = %volume_id, error = %error, "workspace volume materialization failed");
+        eprintln!("workspace volume materialization failed: id={volume_id} error={error}");
         return Err(volume_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "volume_creation_failed",
         ));
     }
-    tracing::info!(volume_id = %volume_id, "workspace volume ready");
+    eprintln!("workspace volume ready: id={volume_id}");
     let record = state.tenancy.get_volume(volume_id).map_err(api_error)?;
     Ok((StatusCode::CREATED, Json(record)))
 }
