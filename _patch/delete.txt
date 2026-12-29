@@ -1,0 +1,1 @@
+scripts/pull-base-image.sh
