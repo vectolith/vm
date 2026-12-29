@@ -40,6 +40,10 @@ TRANSCRIPT="${VECTOLITH_VM_E2E_TRANSCRIPT:-$DATA/transcript.log}"
 
 fail() {
   echo "E2E FAILURE: $*" >&2
+  if [[ -n "${DAEMON_LOG:-}" && -f "$DAEMON_LOG" ]]; then
+    echo "----- daemon log tail -----" >&2
+    tail -n 160 "$DAEMON_LOG" >&2
+  fi
   exit 1
 }
 
@@ -260,7 +264,7 @@ print(json.dumps({
     "capacity_bytes": 8589934592,
 }))
 ')
-VRESP=$(api POST /v1/volumes "$VBODY")
+VRESP=$(api POST /v1/volumes "$VBODY") || fail "workspace volume creation request failed"
 echo "$VRESP" | head -c 800; echo
 VID=$(echo "$VRESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)
 [ -n "$VID" ] || fail "volume creation returned no id"
