@@ -4,6 +4,14 @@ name: End-to-end
 # Runs on GitHub-hosted ubuntu-latest (x86_64, KVM-enabled via nested virtualization).
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/vm-runtime/**"
+      - "apps/vmd/**"
+      - "crates/vm-state/**"
+      - "e2e.sh"
+      - ".github/workflows/e2e.yml"
   workflow_dispatch:
 
 permissions:
