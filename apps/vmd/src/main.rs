@@ -143,7 +143,15 @@ async fn create_instance(
         .tenancy
         .get_tenant_by_external_subject(application_id, &request.external_subject)
         .map_err(api_error)?;
-    validate_volume_request(&state, application_id, tenant.id, &request.spec)?;
+    let existing_instance = state
+        .tenancy
+        .list_instances(application_id, tenant.id)
+        .map_err(api_error)?
+        .into_iter()
+        .find(|instance| instance.ownership.provisioning_key == request.idempotency_key);
+    if existing_instance.is_none() {
+        validate_volume_request(&state, application_id, tenant.id, &request.spec)?;
+    }
     let instance = state
         .tenancy
         .create_instance(
@@ -167,6 +175,7 @@ async fn create_instance(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateVolumeRequest {
     external_subject: String,
     idempotency_key: String,
@@ -409,6 +418,9 @@ fn validate_volume_request(
         vm_core::VolumeState::Ready | vm_core::VolumeState::Attached
     ) {
         return Err(volume_error(StatusCode::CONFLICT, "volume_not_ready"));
+    }
+    if volume.attached_instance.is_some() {
+        return Err(volume_error(StatusCode::CONFLICT, "volume_in_use"));
     }
     Ok(())
 }
