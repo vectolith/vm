@@ -268,7 +268,10 @@ async fn create_volume(
         .volumes
         .disk_path(volume_id)
         .map_err(|_| volume_error(StatusCode::INTERNAL_SERVER_ERROR, "storage_unavailable"))?;
-    eprintln!("creating workspace volume record: id={volume_id} capacity_bytes={}", request.capacity_bytes);
+    eprintln!(
+        "creating workspace volume record: id={volume_id} capacity_bytes={}",
+        request.capacity_bytes
+    );
     let record = state
         .tenancy
         .create_volume(NewVolume {
