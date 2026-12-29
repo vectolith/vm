@@ -414,7 +414,7 @@ write_files:
       shift
       mkdir -p /work/logs
       logfile="/work/logs/\$(date -u +%Y%m%dT%H%M%SZ)-\${name}.log"
-      cmd="\$(printf '%q ' "\$@")\$"
+      cmd="\$(printf '%q ' "\$@")\"
       tmux new-session -d -s "\$name" "vm-task \$cmd"
       echo "Started tmux session \$name"
   - path: /etc/motd
