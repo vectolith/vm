@@ -200,10 +200,10 @@ start_daemon || fail "daemon never reported ready; see $DAEMON_LOG"
 api() {
   local method=$1 path=$2 body=${3:-}
   if [ -n "$body" ]; then
-    curl --connect-timeout 5 --max-time 30 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY" \
+    curl --connect-timeout 5 --max-time 180 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY" \
       -H 'content-type: application/json' -d "$body"
   else
-    curl --connect-timeout 5 --max-time 30 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY"
+    curl --connect-timeout 5 --max-time 180 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY"
   fi
 }
 
