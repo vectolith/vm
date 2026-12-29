@@ -355,8 +355,14 @@ start_daemon || fail "daemon did not come back after restart; see $DAEMON_LOG"
 echo "daemon restarted"
 
 step "volume and instance survived the daemon restart"
-VOL=$(api GET "/v1/tenants/e2e-user/volumes/$VID")
+VOL_RESPONSE="$DATA/volume-after-restart.json"
+VOL_HTTP_STATUS=$(curl -sS -o "$VOL_RESPONSE" -w '%{http_code}' \
+  "$BASE/v1/tenants/e2e-user/volumes/$VID" -H "x-api-key: $KEY")
+VOL=$(cat "$VOL_RESPONSE")
+echo "volume GET HTTP status: $VOL_HTTP_STATUS"
 echo "$VOL" | head -c 800; echo
+[ "$VOL_HTTP_STATUS" = "200" ] \
+  || fail "workspace volume lookup returned HTTP $VOL_HTTP_STATUS after daemon restart"
 echo "$VOL" | VID="$VID" python3 -c '
 import json, os, sys
 payload = json.load(sys.stdin)
