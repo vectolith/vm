@@ -4439,7 +4439,8 @@ mod volume_store_tests {
                 disk_path: volume_path(),
                 capacity_bytes: 8 * 1024 * 1024,
             })
-            .unwrap()
+            .unwrap();
+            volume
         };
 
         let reopened = TenancyStore::open(&database).unwrap();
