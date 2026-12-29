@@ -47,7 +47,7 @@ fail() {
   exit 1
 }
 
-# Never erase a caller-supplied path. The test needs an isolated data root;
+# Never erase a caller-supplied path. The test needs an isolated data root:
 # require it to be empty instead of recursively deleting existing contents.
 if [ -n "${VECTOLITH_VM_E2E_DATA_DIR:-}" ]; then
   existing_entry="$(find "$DATA" -mindepth 1 -maxdepth 1 -print -quit)"
@@ -418,7 +418,7 @@ payload = json.load(sys.stdin)
 if isinstance(payload, dict) and not payload.get("id"):
     payload = payload.get("volume", payload)
 assert not payload.get("attached_instance"), "volume is still attached after instance delete"
-assert payload.get("state") in ("ready", "detached"), f\"unexpected volume state {payload.get('state')}\"
+assert payload.get("state") in ("ready", "detached"), "unexpected volume state: " + str(payload.get("state"))
 ' || fail "workspace volume was destroyed or left attached"
 
 echo
