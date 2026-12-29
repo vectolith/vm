@@ -166,16 +166,35 @@ pub async fn recover_tenant_instances(
             {
                 return Err("persisted cgroup identity does not match the tenant instance".into());
             }
-            let cgroup = InstanceCgroup::open_existing(
-                &cgroup_binding.root_path,
-                &cgroup_binding.relative_path,
-            )
-            .map_err(|error| format!("opening persisted instance cgroup failed: {error:#}"))?;
             let expected = CgroupLimits {
                 memory_max_bytes: cgroup_binding.memory_max_bytes,
                 cpu_quota_micros: cgroup_binding.cpu_quota_micros,
                 cpu_period_micros: cgroup_binding.cpu_period_micros,
                 pids_max: cgroup_binding.pids_max,
+            };
+            // A stopped instance has no QEMU process to protect. Recreate or
+            // reapply its durable limits before accepting readiness; cgroup v2
+            // may expose a freshly recreated empty leaf with unlimited defaults.
+            // Running instances are never reconfigured during recovery.
+            let cgroup = if refreshed.status == VmStatus::Stopped
+                && runtime_item.action == RecoveryAction::AlreadyHealthy
+            {
+                InstanceCgroup::create(
+                    &cgroup_binding.root_path,
+                    &cgroup_binding.relative_path,
+                    expected,
+                )
+                .map_err(|error| {
+                    format!("restoring persisted cgroup limits for stopped instance failed: {error:#}")
+                })?
+            } else {
+                InstanceCgroup::open_existing(
+                    &cgroup_binding.root_path,
+                    &cgroup_binding.relative_path,
+                )
+                .map_err(|error| {
+                    format!("opening persisted instance cgroup failed: {error:#}")
+                })?
             };
             let actual = cgroup
                 .limits()
