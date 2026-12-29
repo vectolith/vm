@@ -1416,11 +1416,7 @@ async fn delete_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
                     return Err(error.context("inspecting the instance cgroup during delete"));
                 }
             }
-            let _ = tenancy.remove_instance_cgroup_binding(
-                *operation_id,
-                worker_id,
-                *instance_id,
-            );
+            let _ = tenancy.remove_instance_cgroup_binding(*operation_id, worker_id, *instance_id);
         }
         Err(TenancyStoreError::NotFound) => {}
         Err(error) => return Err(error.into()),
