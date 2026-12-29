@@ -243,6 +243,7 @@ impl InstanceCgroup {
     /// Read back the kernel-enforced ceilings for recovery verification.
     pub fn limits(&self) -> Result<CgroupLimits> {
         let memory_max_bytes = read_control(&self.path, "memory.max")?
+            .trim()
             .parse()
             .context("parsing cgroup memory.max")?;
         let cpu = read_control(&self.path, "cpu.max")?;
@@ -261,6 +262,7 @@ impl InstanceCgroup {
             bail!("unexpected fields in cgroup cpu.max");
         }
         let pids_max = read_control(&self.path, "pids.max")?
+            .trim()
             .parse()
             .context("parsing cgroup pids.max")?;
         CgroupLimits {
@@ -464,9 +466,9 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let path = root.join(&id);
         fs::create_dir(&path).unwrap();
-        fs::write(path.join("memory.max"), "134217728").unwrap();
+        fs::write(path.join("memory.max"), "134217728\\n").unwrap();
         fs::write(path.join("cpu.max"), "200000 100000").unwrap();
-        fs::write(path.join("pids.max"), "128").unwrap();
+        fs::write(path.join("pids.max"), "128\\n").unwrap();
         fs::write(path.join("cgroup.procs"), "").unwrap();
         let cgroup = InstanceCgroup { path: path.clone() };
         assert_eq!(
