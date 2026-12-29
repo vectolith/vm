@@ -4395,6 +4395,51 @@ mod volume_store_tests {
     }
 
     #[test]
+    fn application_credentials_and_workspace_volumes_survive_database_reopen() {
+        let database = std::env::temp_dir()
+            .join(format!("vectolith-volume-reopen-{}.sqlite3", uuid::Uuid::new_v4()));
+        let app = Application {
+            id: ApplicationId::new(),
+            name: "volume-reopen".into(),
+            external_key: "volume-reopen-key".into(),
+            enabled: true,
+        };
+        let tenant = Tenant {
+            id: TenantId::new(),
+            application_id: app.id,
+            external_subject: "account-volume-reopen".into(),
+            enabled: true,
+        };
+        let api_key = "persisted-api-key-for-restart-test-0001";
+        let volume = {
+            let store = TenancyStore::open(&database).unwrap();
+            store.register_application(app.clone()).unwrap();
+            store.register_tenant(tenant.clone()).unwrap();
+            store.register_api_key(app.id, api_key).unwrap();
+            store.create_volume(NewVolume {
+                id: VolumeId::new(),
+                application_id: app.id,
+                tenant_id: tenant.id,
+                idempotency_key: "volume-reopen-key".into(),
+                image_reference: "linux:volume-reopen".into(),
+                disk_path: volume_path(),
+                capacity_bytes: 8 * 1024 * 1024,
+            }).unwrap()
+        };
+
+        let reopened = TenancyStore::open(&database).unwrap();
+        assert_eq!(reopened.authenticate_application(api_key).unwrap(), app.id);
+        assert_eq!(reopened.get_volume(volume.id).unwrap(), volume);
+        drop(reopened);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = database.as_os_str().to_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(std::path::PathBuf::from(path));
+        }
+    }
+
+    #[test]
     fn volume_create_is_idempotent_and_conflicts_on_divergence() {
         let (store, app, tenant) = setup();
         let path = volume_path();
