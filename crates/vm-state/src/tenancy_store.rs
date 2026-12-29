@@ -4433,7 +4433,7 @@ mod volume_store_tests {
                     enabled: true,
                 })
                 .unwrap();
-            let volume = store
+            store
                 .create_volume(NewVolume {
                     id: VolumeId::new(),
                     application_id: app.id,
@@ -4443,8 +4443,7 @@ mod volume_store_tests {
                     disk_path: volume_path(),
                     capacity_bytes: 8 * 1024 * 1024,
                 })
-                .unwrap();
-            volume
+                .unwrap()
         };
 
         let reopened = TenancyStore::open(&database).unwrap();
