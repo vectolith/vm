@@ -4416,7 +4416,20 @@ mod volume_store_tests {
             store.register_application(app.clone()).unwrap();
             store.register_tenant(tenant.clone()).unwrap();
             store.register_api_key(app.id, api_key).unwrap();
-            store.create_volume(NewVolume {
+            let backing = std::env::temp_dir()
+                .join(format!("vol-reopen-image-{}.qcow2", uuid::Uuid::new_v4()));
+            std::fs::write(&backing, b"volume reopen image").unwrap();
+            let digest = sha256_file(&backing).unwrap();
+            store.register_managed_image(ManagedImage {
+                reference: "linux:volume-reopen".into(),
+                guest_os: "linux".into(),
+                format: "qcow2".into(),
+                sha256: digest,
+                backing_path: backing.clone(),
+                virtual_size_bytes: 1024 * 1024,
+                enabled: true,
+            }).unwrap();
+            let volume = store.create_volume(NewVolume {
                 id: VolumeId::new(),
                 application_id: app.id,
                 tenant_id: tenant.id,
@@ -4437,6 +4450,7 @@ mod volume_store_tests {
             path.push(suffix);
             let _ = std::fs::remove_file(std::path::PathBuf::from(path));
         }
+        let _ = std::fs::remove_file(backing);
     }
 
     #[test]
