@@ -196,10 +196,10 @@ start_daemon || fail "daemon never reported ready; see $DAEMON_LOG"
 api() {
   local method=$1 path=$2 body=${3:-}
   if [ -n "$body" ]; then
-    curl -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY" \
+    curl --connect-timeout 5 --max-time 30 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY" \
       -H 'content-type: application/json' -d "$body"
   else
-    curl -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY"
+    curl --connect-timeout 5 --max-time 30 -sS -X "$method" "$BASE$path" -H "x-api-key: $KEY"
   fi
 }
 
@@ -356,7 +356,7 @@ echo "daemon restarted"
 
 step "volume and instance survived the daemon restart"
 VOL_RESPONSE="$DATA/volume-after-restart.json"
-VOL_HTTP_STATUS=$(curl -sS -o "$VOL_RESPONSE" -w '%{http_code}' \
+VOL_HTTP_STATUS=$(curl --connect-timeout 5 --max-time 30 -sS -o "$VOL_RESPONSE" -w '%{http_code}' \
   "$BASE/v1/tenants/e2e-user/volumes/$VID" -H "x-api-key: $KEY")
 VOL=$(cat "$VOL_RESPONSE")
 echo "volume GET HTTP status: $VOL_HTTP_STATUS"
