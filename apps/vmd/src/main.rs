@@ -311,6 +311,31 @@ async fn list_volumes(
     ))
 }
 
+async fn get_volume(
+    State(state): State<ServiceState>,
+    headers: HeaderMap,
+    Path((external_subject, volume_id)): Path<(String, String)>,
+) -> Result<Json<vm_core::VolumeRecord>, (StatusCode, Json<ErrorResponse>)> {
+    let application_id = authenticate(&headers, &state.tenancy)?;
+    let tenant = state
+        .tenancy
+        .get_tenant_by_external_subject(application_id, &external_subject)
+        .map_err(api_error)?;
+    let parsed = uuid::Uuid::parse_str(&volume_id)
+        .map(vm_core::VolumeId)
+        .map_err(|_| volume_error(StatusCode::NOT_FOUND, "volume_not_found"))?;
+    let volume = state.tenancy.get_volume(parsed).map_err(|error| match error {
+        TenancyStoreError::NotFound => {
+            volume_error(StatusCode::NOT_FOUND, "volume_not_found")
+        }
+        other => api_error(other),
+    })?;
+    if volume.application_id != application_id || volume.tenant_id != tenant.id {
+        return Err(volume_error(StatusCode::NOT_FOUND, "volume_not_found"));
+    }
+    Ok(Json(volume))
+}
+
 async fn delete_volume(
     State(state): State<ServiceState>,
     headers: HeaderMap,
@@ -732,7 +757,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/tenants/{external_subject}/volumes", get(list_volumes))
         .route(
             "/v1/tenants/{external_subject}/volumes/{volume_id}",
-            delete(delete_volume),
+            get(get_volume).delete(delete_volume),
         )
         .route(
             "/v1/tenants/{external_subject}/instances",
