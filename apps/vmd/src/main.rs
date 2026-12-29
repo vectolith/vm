@@ -324,12 +324,13 @@ async fn get_volume(
     let parsed = uuid::Uuid::parse_str(&volume_id)
         .map(vm_core::VolumeId)
         .map_err(|_| volume_error(StatusCode::NOT_FOUND, "volume_not_found"))?;
-    let volume = state.tenancy.get_volume(parsed).map_err(|error| match error {
-        TenancyStoreError::NotFound => {
-            volume_error(StatusCode::NOT_FOUND, "volume_not_found")
-        }
-        other => api_error(other),
-    })?;
+    let volume = state
+        .tenancy
+        .get_volume(parsed)
+        .map_err(|error| match error {
+            TenancyStoreError::NotFound => volume_error(StatusCode::NOT_FOUND, "volume_not_found"),
+            other => api_error(other),
+        })?;
     if volume.application_id != application_id || volume.tenant_id != tenant.id {
         return Err(volume_error(StatusCode::NOT_FOUND, "volume_not_found"));
     }
