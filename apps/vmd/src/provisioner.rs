@@ -269,11 +269,17 @@ pub async fn run(
                             "VECTOLITH VM lifecycle operation {} ({}) failed: {error:#}",
                             claim.operation.id, claim.operation.kind
                         );
-                        let _ = tenancy.complete_lifecycle_claim(
+                        handle_lifecycle_failure(
+                            &tenancy,
+                            &registry,
+                            &runtime_root,
                             claim.operation.id,
                             &worker_id,
-                            InstanceState::Failed,
-                            Some(error.to_string()),
+                            claim.operation.application_id,
+                            claim.operation.tenant_id,
+                            claim.operation.instance_id,
+                            claim.operation.kind.as_str(),
+                            &error,
                         );
                         continue;
                     }
@@ -711,6 +717,62 @@ fn reserved_host_memory_mib(instance: &vm_core::Instance) -> anyhow::Result<u64>
         })
 }
 
+/// Kernel-enforced cgroup limits for an instance, derived from its immutable
+/// specification. Provisioning and every later start must compute the same
+/// limits so a restarted guest never runs outside its resource boundary.
+fn instance_cgroup_limits(instance: &vm_core::Instance) -> anyhow::Result<CgroupLimits> {
+    let memory_max_bytes = reserved_host_memory_mib(instance)?
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| {
+            anyhow::anyhow!("guest memory plus QEMU overhead overflows cgroup byte limit")
+        })?;
+    let cpu_quota_micros = u64::from(instance.spec.resources.vcpus)
+        .checked_mul(100_000)
+        .ok_or_else(|| anyhow::anyhow!("requested CPU quota overflows cgroup limit"))?;
+    Ok(CgroupLimits {
+        memory_max_bytes,
+        cpu_quota_micros,
+        cpu_period_micros: 100_000,
+        pids_max: 4096,
+    })
+}
+
+/// Prepare the persisted instance cgroup before a restart. The durable binding
+/// must match the instance identity and resource specification, and the kernel
+/// must report the same limits after the empty leaf is restored.
+fn prepare_instance_cgroup_for_start(
+    tenancy: &TenancyStore,
+    instance: &vm_core::Instance,
+) -> anyhow::Result<InstanceCgroup> {
+    let binding = tenancy
+        .get_instance_cgroup(instance.id)
+        .map_err(|error| anyhow::anyhow!("durable cgroup binding is unavailable: {error}"))?;
+    if binding.relative_path != instance.id.to_string() {
+        anyhow::bail!("durable cgroup identity does not match the instance");
+    }
+    let expected = instance_cgroup_limits(instance)?;
+    let stored = CgroupLimits {
+        memory_max_bytes: binding.memory_max_bytes,
+        cpu_quota_micros: binding.cpu_quota_micros,
+        cpu_period_micros: binding.cpu_period_micros,
+        pids_max: binding.pids_max,
+    };
+    if stored != expected {
+        anyhow::bail!("durable cgroup limits do not match the instance resource specification");
+    }
+    let root = validate_delegated_root(&binding.root_path)
+        .context("validating the delegated cgroup v2 root recorded for the instance")?;
+    let cgroup = InstanceCgroup::create(&root, &binding.relative_path, expected)
+        .context("preparing the instance cgroup for restart")?;
+    let enforced = cgroup.limits()?;
+    if enforced != expected {
+        anyhow::bail!(
+            "kernel cgroup limits differ from the durable binding after restart preparation"
+        );
+    }
+    Ok(cgroup)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn provision_one(
     tenancy: &TenancyStore,
@@ -1015,6 +1077,151 @@ async fn lifecycle_with_heartbeat(
     }
 }
 
+/// Record a failed lifecycle operation without leaving an instance in a state
+/// that can neither be retried nor repaired. A failed start returns to Stopped
+/// once its process and reservation are cleared; a failed stop records Failed
+/// and, when QMP still verifies the guest as running, restores Ready.
+#[allow(clippy::too_many_arguments)]
+fn handle_lifecycle_failure(
+    tenancy: &TenancyStore,
+    registry: &Registry,
+    runtime_root: &std::path::Path,
+    operation_id: vm_core::OperationId,
+    worker_id: &str,
+    application_id: vm_core::ApplicationId,
+    tenant_id: vm_core::TenantId,
+    instance_id: vm_core::InstanceId,
+    kind: &str,
+    error: &anyhow::Error,
+) {
+    let message = format!("{error:#}");
+    let qmp_socket = runtime_root.join(format!("{instance_id}.qmp"));
+    let pidfile = runtime_root.join(format!("{instance_id}.pid"));
+    let running = Runtime::is_running(&pidfile, &qmp_socket).unwrap_or(true);
+    let current = tenancy
+        .get_instance(application_id, tenant_id, instance_id)
+        .ok();
+    match kind {
+        "start_instance" => {
+            if running {
+                // The guest process survived the failed start verification.
+                // Record the operation failure, then restore the verified Ready
+                // state so the control plane matches the running process.
+                if tenancy
+                    .complete_lifecycle_claim(
+                        operation_id,
+                        worker_id,
+                        InstanceState::Failed,
+                        Some(message),
+                    )
+                    .is_ok()
+                {
+                    let _ = tenancy.transition_instance(
+                        application_id,
+                        tenant_id,
+                        instance_id,
+                        InstanceState::Recovering,
+                        Some("start verification failed; verifying running instance".into()),
+                    );
+                    let _ = tenancy.transition_instance(
+                        application_id,
+                        tenant_id,
+                        instance_id,
+                        InstanceState::Ready,
+                        Some("start verification failed; VM verified running".into()),
+                    );
+                    let _ = registry.transition(instance_id.0, VmStatus::Running, None);
+                }
+                return;
+            }
+            if let Some(instance) = current
+                && instance.state == InstanceState::Starting
+            {
+                let _ = tenancy.transition_instance(
+                    application_id,
+                    tenant_id,
+                    instance_id,
+                    InstanceState::Stopping,
+                    Some(message.clone()),
+                );
+                let _ = tenancy.transition_instance(
+                    application_id,
+                    tenant_id,
+                    instance_id,
+                    InstanceState::Stopped,
+                    Some(message.clone()),
+                );
+            }
+            let _ = registry.transition(instance_id.0, VmStatus::Stopped, Some(message.clone()));
+            let _ = tenancy.release_compute_capacity(instance_id);
+            let _ = tenancy.complete_lifecycle_claim(
+                operation_id,
+                worker_id,
+                InstanceState::Failed,
+                Some(message),
+            );
+        }
+        "stop_instance" if !running => {
+            if let Some(instance) = current
+                && instance.state == InstanceState::Stopping
+            {
+                let _ = tenancy.transition_instance(
+                    application_id,
+                    tenant_id,
+                    instance_id,
+                    InstanceState::Stopped,
+                    Some(message.clone()),
+                );
+            }
+            let _ = registry.transition(instance_id.0, VmStatus::Stopped, Some(message.clone()));
+            let _ = tenancy.release_compute_capacity(instance_id);
+            let _ = tenancy.complete_lifecycle_claim(
+                operation_id,
+                worker_id,
+                InstanceState::Failed,
+                Some(message),
+            );
+        }
+        "stop_instance" => {
+            // QMP still verifies the guest is running. Mark the operation failed
+            // and restore the observable running state so stop can be retried.
+            if tenancy
+                .complete_lifecycle_claim(
+                    operation_id,
+                    worker_id,
+                    InstanceState::Failed,
+                    Some(message),
+                )
+                .is_ok()
+            {
+                let _ = tenancy.transition_instance(
+                    application_id,
+                    tenant_id,
+                    instance_id,
+                    InstanceState::Recovering,
+                    Some("stop failed; verifying running instance".into()),
+                );
+                let _ = tenancy.transition_instance(
+                    application_id,
+                    tenant_id,
+                    instance_id,
+                    InstanceState::Ready,
+                    Some("stop failed; VM remains verified running".into()),
+                );
+                let _ = registry.transition(instance_id.0, VmStatus::Running, None);
+            }
+        }
+        _ => {
+            let _ = tenancy.complete_lifecycle_claim(
+                operation_id,
+                worker_id,
+                InstanceState::Failed,
+                Some(message),
+            );
+        }
+    }
+}
+
 /// Boot a stopped instance from its verified overlay. The instance only becomes
 /// Ready after QMP confirms the guest is running.
 async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
@@ -1049,6 +1256,13 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         *instance_id,
     )
     .await?;
+    let config = build_vm_config(&instance, acceleration, disk_path, Some(ssh_host_port))?;
+    let qmp_socket = context.qmp_socket();
+    let pidfile = context.pidfile();
+    if Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("a QEMU process for this instance is already running");
+    }
+    let instance_cgroup = prepare_instance_cgroup_for_start(tenancy, &instance)?;
     tenancy.reserve_instance_capacity(
         *instance_id,
         instance.spec.resources.vcpus,
@@ -1056,13 +1270,7 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
         instance.spec.resources.disk_capacity_bytes,
         *capacity,
     )?;
-    let config = build_vm_config(&instance, acceleration, disk_path, Some(ssh_host_port))?;
-    let qmp_socket = context.qmp_socket();
-    let pidfile = context.pidfile();
     tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Starting)?;
-    if Runtime::is_running(&pidfile, &qmp_socket)? {
-        anyhow::bail!("a QEMU process for this instance is already running");
-    }
     match registry.get(instance_id.0) {
         Ok(_) => {
             registry.update_definition(
@@ -1080,23 +1288,52 @@ async fn start_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     let start_config = config.clone();
     let start_qmp = qmp_socket.clone();
     let start_pid = pidfile.clone();
-    tokio::task::spawn_blocking(move || {
-        Runtime::default().start(&start_config, &start_qmp, &start_pid)
-    })
-    .await??;
-    Runtime::wait_for_socket(&qmp_socket, 100).await?;
-    let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
-    let guest_status = status
-        .pointer("/return/status")
-        .and_then(serde_json::Value::as_str);
-    if !matches!(guest_status, Some("running" | "paused")) {
-        anyhow::bail!("QEMU did not reach a running state: {status}");
+    let start_cgroup = instance_cgroup.clone();
+    let started = async {
+        tokio::task::spawn_blocking(move || {
+            Runtime::default().start_with_cgroup(
+                &start_config,
+                &start_qmp,
+                &start_pid,
+                &start_cgroup,
+            )
+        })
+        .await??;
+        Runtime::wait_for_socket(&qmp_socket, 100).await?;
+        if !Runtime::is_running(&pidfile, &qmp_socket)? {
+            anyhow::bail!("QEMU process identity could not be verified after startup");
+        }
+        let qemu_pid: u32 = std::fs::read_to_string(&pidfile)?
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("QEMU pidfile contains an invalid process ID"))?;
+        if !instance_cgroup.contains_pid(qemu_pid)? {
+            anyhow::bail!("QEMU process is not attached to its instance cgroup");
+        }
+        let status = Runtime::qmp_command(&qmp_socket, "query-status").await?;
+        let guest_status = status
+            .pointer("/return/status")
+            .and_then(serde_json::Value::as_str);
+        if !matches!(guest_status, Some("running" | "paused")) {
+            anyhow::bail!("QEMU did not reach a running state: {status}");
+        }
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = started {
+        let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+        if !Runtime::is_running(&pidfile, &qmp_socket).unwrap_or(true) {
+            let _ = tenancy.release_compute_capacity(*instance_id);
+            let _ = registry.transition(instance_id.0, VmStatus::Stopped, Some(error.to_string()));
+        }
+        return Err(error);
     }
     let _ = registry.transition(instance_id.0, VmStatus::Running, None);
     if let Err(error) =
         tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Ready, None)
     {
         let _ = Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(15)).await;
+        let _ = tenancy.release_compute_capacity(*instance_id);
         let _ = registry.transition(instance_id.0, VmStatus::Failed, Some(error.to_string()));
         return Err(error.into());
     }
@@ -1124,6 +1361,9 @@ async fn stop_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Stopping)?;
     let _ = registry.transition(instance_id.0, VmStatus::Stopping, None);
     Runtime::graceful_shutdown(&pidfile, &qmp_socket, Duration::from_secs(60)).await?;
+    if Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("QEMU process is still running after graceful shutdown");
+    }
     let _ = registry.transition(instance_id.0, VmStatus::Stopped, None);
     tenancy.release_compute_capacity(*instance_id)?;
     tenancy.complete_lifecycle_claim(*operation_id, worker_id, InstanceState::Stopped, None)?;
@@ -1154,6 +1394,36 @@ async fn delete_one(context: &LifecycleContext<'_>) -> anyhow::Result<()> {
     tenancy.transition_lifecycle_claim(*operation_id, worker_id, InstanceState::Deleting)?;
     if Runtime::is_running(&pidfile, &qmp_socket)? {
         Runtime::force_stop(&pidfile, &qmp_socket, Duration::from_secs(30)).await?;
+    }
+    if Runtime::is_running(&pidfile, &qmp_socket)? {
+        anyhow::bail!("QEMU process is still running after forced termination");
+    }
+    // Remove the kernel-enforced cgroup leaf and its durable binding now that
+    // no process can be running under it. A missing cgroup is already clean.
+    match tenancy.get_instance_cgroup(*instance_id) {
+        Ok(binding) => {
+            match InstanceCgroup::open_existing(&binding.root_path, &binding.relative_path) {
+                Ok(cgroup) => {
+                    cgroup
+                        .remove()
+                        .context("removing the instance cgroup during delete")?;
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) => {}
+                Err(error) => {
+                    return Err(error.context("inspecting the instance cgroup during delete"));
+                }
+            }
+            let _ = tenancy.remove_instance_cgroup_binding(
+                *operation_id,
+                worker_id,
+                *instance_id,
+            );
+        }
+        Err(TenancyStoreError::NotFound) => {}
+        Err(error) => return Err(error.into()),
     }
     let _ = std::fs::remove_file(Runtime::console_log_path(&pidfile));
     let _ = std::fs::remove_file(Runtime::virtio_console_log_path(&pidfile));
