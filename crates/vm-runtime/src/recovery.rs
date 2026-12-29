@@ -185,16 +185,16 @@ pub async fn recover_tenant_instances(
                     expected,
                 )
                 .map_err(|error| {
-                    format!("restoring persisted cgroup limits for stopped instance failed: {error:#}")
+                    format!(
+                        "restoring persisted cgroup limits for stopped instance failed: {error:#}"
+                    )
                 })?
             } else {
                 InstanceCgroup::open_existing(
                     &cgroup_binding.root_path,
                     &cgroup_binding.relative_path,
                 )
-                .map_err(|error| {
-                    format!("opening persisted instance cgroup failed: {error:#}")
-                })?
+                .map_err(|error| format!("opening persisted instance cgroup failed: {error:#}"))?
             };
             let actual = cgroup
                 .limits()
