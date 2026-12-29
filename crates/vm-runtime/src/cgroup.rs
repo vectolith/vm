@@ -466,9 +466,9 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let path = root.join(&id);
         fs::create_dir(&path).unwrap();
-        fs::write(path.join("memory.max"), "134217728\\n").unwrap();
+        fs::write(path.join("memory.max"), "134217728\n").unwrap();
         fs::write(path.join("cpu.max"), "200000 100000").unwrap();
-        fs::write(path.join("pids.max"), "128\\n").unwrap();
+        fs::write(path.join("pids.max"), "128\n").unwrap();
         fs::write(path.join("cgroup.procs"), "").unwrap();
         let cgroup = InstanceCgroup { path: path.clone() };
         assert_eq!(
