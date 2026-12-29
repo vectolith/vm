@@ -387,6 +387,16 @@ SSH_PORT_2=$(instance_field ssh_host_port "$(api GET "/v1/tenants/e2e-user/insta
 [ "$SSH_PORT_2" = "$SSH_PORT" ] || fail "ssh port changed across stop/start: $SSH_PORT -> $SSH_PORT_2"
 echo "ssh port stable at $SSH_PORT"
 
+step "verify restarted QEMU is contained in its instance cgroup"
+INSTANCE_CGROUP="$VECTOLITH_VM_CGROUP_ROOT/$IID"
+[ -f "$INSTANCE_CGROUP/cgroup.procs" ] || fail "instance cgroup is missing after restart: $INSTANCE_CGROUP"
+QEMU_PID="$(cat "$DATA/runtime/$IID.pid")"
+grep -qx "$QEMU_PID" "$INSTANCE_CGROUP/cgroup.procs" \
+  || fail "restarted QEMU pid $QEMU_PID is not a member of $INSTANCE_CGROUP"
+[ "$(cat "$INSTANCE_CGROUP/memory.max")" = "2415919104" ] \
+  || fail "instance cgroup memory limit was not restored: $(cat "$INSTANCE_CGROUP/memory.max")"
+echo "restarted QEMU pid $QEMU_PID is contained in $INSTANCE_CGROUP with restored limits"
+
 step "read the marker back after stop/start"
 RESTORED=0
 for attempt in $(seq 1 12); do
