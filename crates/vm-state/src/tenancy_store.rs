@@ -4411,13 +4411,13 @@ mod volume_store_tests {
             enabled: true,
         };
         let api_key = "persisted-api-key-for-restart-test-0001";
+        let backing = std::env::temp_dir()
+            .join(format!("vol-reopen-image-{}.qcow2", uuid::Uuid::new_v4()));
         let volume = {
             let store = TenancyStore::open(&database).unwrap();
             store.register_application(app.clone()).unwrap();
             store.register_tenant(tenant.clone()).unwrap();
             store.register_api_key(app.id, api_key).unwrap();
-            let backing = std::env::temp_dir()
-                .join(format!("vol-reopen-image-{}.qcow2", uuid::Uuid::new_v4()));
             std::fs::write(&backing, b"volume reopen image").unwrap();
             let digest = sha256_file(&backing).unwrap();
             store.register_managed_image(ManagedImage {
