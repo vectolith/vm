@@ -89,6 +89,53 @@ paths:
         '401': {description: unauthorized}
         '422': {description: invalid request}
         '503': {description: not ready}
+  /v1/volumes:
+    post:
+      summary: Create a persistent workspace volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_subject, idempotency_key, image_reference, capacity_bytes]
+              properties:
+                external_subject: {type: string}
+                idempotency_key: {type: string}
+                image_reference: {type: string}
+                capacity_bytes: {type: integer, format: int64, minimum: 1}
+      responses:
+        '201': {description: volume created}
+        '200': {description: existing idempotent volume}
+        '401': {description: unauthorized}
+        '409': {description: idempotency conflict}
+        '422': {description: invalid request}
+  /v1/tenants/{external_subject}/volumes:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List tenant workspace volumes
+      responses:
+        '200': {description: tenant volumes}
+        '401': {description: unauthorized}
+        '404': {description: tenant not found}
+  /v1/tenants/{external_subject}/volumes/{volume_id}:
+    parameters:
+      - {name: external_subject, in: path, required: true, schema: {type: string}}
+      - {name: volume_id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read one tenant-owned workspace volume
+      responses:
+        '200': {description: volume record}
+        '401': {description: unauthorized}
+        '404': {description: volume not found or not owned by tenant}
+    delete:
+      summary: Delete a detached workspace volume
+      responses:
+        '204': {description: deleted}
+        '401': {description: unauthorized}
+        '404': {description: volume not found}
+        '409': {description: volume is attached}
   /v1/tenants/{external_subject}/instances:
     parameters:
       - {name: external_subject, in: path, required: true, schema: {type: string}}
